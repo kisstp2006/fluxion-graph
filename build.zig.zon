@@ -10,17 +10,17 @@
     .dependencies = .{
         // For what a script can call: the catalog its nodes come from.
         .fluxion_script = .{
-            .url = "git+https://github.com/kisstp2006/fluxion-script#55ee66c3a103951437d85cc09efa4fabf385c399",
-            .hash = "fluxion_script-0.2.1-rt2DKhfsFQBvyWXsQt7WUF06imJurImar82iFs6yzcZX",
+            .url = "git+https://github.com/kisstp2006/fluxion-script#ed9c300fd471ba56acb55435c54b60ebc6889467",
+            .hash = "fluxion_script-0.2.1-rt2DKhfsFQBeWT5KHxUvBuXnH78dkJQvC6Ci9vyLzUtU",
         },
         // The editor's widget draws with it: the commit the engine pins.
         .fluxion_ui = .{
-            .url = "git+https://github.com/kisstp2006/fluxion-ui#2c25d00df1cd723772c2ec709990e70d921db937",
-            .hash = "fluxion_ui-0.2.3-lw4Ws_6xEABQngVXRKSssRzZ4VlPq04u1Pa5t-FFyM10",
+            .url = "git+https://github.com/kisstp2006/fluxion-ui#12325004a6d59f8e47d39a1a8faa75e10344cb97",
+            .hash = "fluxion_ui-0.2.3-lw4Ws_6xEABzfZN_Di9ujhdyU_iOjvvABVJYIgb3t_ff",
         },
         .fluxion_json = .{
-            .url = "git+https://github.com/kisstp2006/fluxion-json#677cbb98442a38e0f7d213c6650afffd515558cf",
-            .hash = "fluxion_json-0.3.0-sFlLPZLmCABGVO9fqfc0J5jE5kySAeGKIb1F7r2elwYc",
+            .url = "git+https://github.com/kisstp2006/fluxion-json#7ea7e3c200cb47f76c3056e995f268ed4da40d77",
+            .hash = "fluxion_json-0.3.0-sFlLPTPzCAAdlyo9fJbMDSN7IZGgAhHo_F6PeQJ15w4P",
         },
     },
     .paths = .{
