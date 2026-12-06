@@ -47,6 +47,34 @@ pub fn build(b: *std.Build) void {
     }) });
     b.installArtifact(to_flux);
 
+    // zig build bench [-- --out graph.json]: building, writing, reading,
+    // checking and compiling graphs of thousands of nodes, made the same way
+    // every run. Always optimised: a debug build's timings say nothing.
+    const bench_optimize: std.lang.Optimize = if (optimize == .debug) .fast else optimize;
+    const bench_json = b.dependency("fluxion_json", .{ .target = target, .optimize = bench_optimize });
+    const bench_script = b.dependency("fluxion_script", .{ .target = target, .optimize = bench_optimize });
+    const bench_graph = b.createModule(.{
+        .root_source_file = b.path("src/root.zig"),
+        .target = target,
+        .optimize = bench_optimize,
+        .imports = &.{
+            .{ .name = "fluxion_json", .module = bench_json.module("fluxion_json") },
+            .{ .name = "fluxion_script", .module = bench_script.module("fluxion_script") },
+        },
+    });
+    const bench = b.addExecutable(.{ .name = "fluxion-graph-bench", .root_module = b.createModule(.{
+        .root_source_file = b.path("bench/bench.zig"),
+        .target = target,
+        .optimize = bench_optimize,
+        .imports = &.{
+            .{ .name = "fluxion_graph", .module = bench_graph },
+            .{ .name = "fluxion_script", .module = bench_script.module("fluxion_script") },
+        },
+    }) });
+    const run_bench = b.addRunArtifact(bench);
+    run_bench.addPassthruArgs();
+    b.step("bench", "Time building, reading, writing and compiling large graphs").dependOn(&run_bench.step);
+
     const test_step = b.step("test", "Run the tests");
     const tests = b.addTest(.{ .name = "fluxion-graph-tests", .root_module = mod });
     test_step.dependOn(&b.addRunArtifact(tests).step);

@@ -131,6 +131,7 @@ Zig 0.17.0.
 
 ```
 zig build test
+zig build bench    # timings; -- --out graph.json writes them as fluxion-bench-v1
 ```
 
 ## License
