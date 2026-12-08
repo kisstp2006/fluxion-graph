@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsAotCompatible>true</IsAotCompatible>
+    <PackageId>Fluxion.Graph</PackageId>
+    <Version>0.2.0</Version>
+    <Description>C# API for the Fluxion Graph VM: compiled graphs run as a runtime of a Fluxion Scripting host, their instances, waits and traces, and the image format.</Description>
+    <!-- Where the shared libraries are: `zig build native` puts them in zig-out/bin (Windows) or zig-out/lib. -->
+    <FluxionGraphNativeDir Condition="'$(FluxionGraphNativeDir)' == '' and '$(OS)' == 'Windows_NT'">$(MSBuildThisFileDirectory)../../../../zig-out/bin</FluxionGraphNativeDir>
+    <FluxionGraphNativeDir Condition="'$(FluxionGraphNativeDir)' == ''">$(MSBuildThisFileDirectory)../../../../zig-out/lib</FluxionGraphNativeDir>
+    <!-- Fluxion Scripting's C# layer: by default the checkout beside this one. -->
+    <FluxionScriptingProject Condition="'$(FluxionScriptingProject)' == ''">$(MSBuildThisFileDirectory)../../../../../fluxion-scripting/Code/Core/Scripting/Managed/Fluxion.Scripting.csproj</FluxionScriptingProject>
+    <FluxionScriptingNativeDir Condition="'$(FluxionScriptingNativeDir)' == ''">$(FluxionGraphNativeDir)</FluxionScriptingNativeDir>
+    <FluxionReflectNativeDir Condition="'$(FluxionReflectNativeDir)' == ''">$(FluxionGraphNativeDir)</FluxionReflectNativeDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(FluxionScriptingProject)" />
+    <None Include="$(FluxionGraphNativeDir)/*fluxion_graph.so;$(FluxionGraphNativeDir)/*fluxion_graph.dylib;$(FluxionGraphNativeDir)/*fluxion_graph.dll"
+          Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

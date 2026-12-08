@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsAotCompatible>true</IsAotCompatible>
+    <PackageId>Fluxion.Graph.Editor</PackageId>
+    <Version>0.2.0</Version>
+    <Description>The graph editor's view on Fluxion UI: a function's nodes, pins and links drawn on a canvas, and what the pointer and the keys do to them.</Description>
+    <!-- Fluxion UI's C# layer: `zig build test-editor -Deditor` passes the pinned one; a checkout beside this one is the default. -->
+    <FluxionUiProject Condition="'$(FluxionUiProject)' == ''">$(MSBuildThisFileDirectory)../../../../fluxion-ui/Code/RendererCore/UI/Managed/Fluxion.UI.csproj</FluxionUiProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../Tools/Libs/GraphCompiler/Fluxion.Graph.Compiler.csproj" />
+    <ProjectReference Include="$(FluxionUiProject)" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,303 @@
+/* SPDX-License-Identifier: BSD-2-Clause */
+/*
+ * The interpreter. Its frames are on the thread's stack, one after
+ * another from rb, each a frame_head and the function's frame; a frame's
+ * place is its offset from rb, so a waiting call's frames are copied off
+ * and back anywhere. Operands were checked when the image loaded: nothing
+ * here checks one. Dispatch is threaded where the compiler has computed
+ * goto, a switch elsewhere.
+ */
+
+typedef int32_t i32;
+typedef int64_t i64;
+typedef uint64_t u64;
+typedef float f32;
+typedef double f64;
+typedef uint8_t bl;
+
+#define LOADER(T, name) \
+    static FX_ALWAYS_INLINE T ld_##name(const uint8_t *p) { T v; memcpy(&v, p, sizeof v); return v; } \
+    static FX_ALWAYS_INLINE void st_##name(uint8_t *p, T v) { memcpy(p, &v, sizeof v); }
+LOADER(int32_t, i32)
+LOADER(int64_t, i64)
+LOADER(uint64_t, u64)
+LOADER(float, f32)
+LOADER(double, f64)
+LOADER(uint8_t, bl)
+#undef LOADER
+
+/* A value's bytes: the sizes graphs move most, without a call to memcpy. */
+static FX_ALWAYS_INLINE void copy(uint8_t *to, const uint8_t *from, uint32_t n) {
+    if (FX_LIKELY(n == 4)) memcpy(to, from, 4);
+    else if (n == 8) memcpy(to, from, 8);
+    else {
+        for (; n >= 8; n -= 8, to += 8, from += 8) memcpy(to, from, 8);
+        for (; n; n--) *to++ = *from++;
+    }
+}
+
+static FX_ALWAYS_INLINE int32_t to_i32(double x) {
+    return x != x ? 0 : x <= -2147483648.0 ? INT32_MIN : x >= 2147483647.0 ? INT32_MAX : (int32_t)x;
+}
+
+static FX_ALWAYS_INLINE int64_t to_i64(double x) {
+    return x != x ? 0 : x <= -9223372036854775808.0 ? INT64_MIN : x >= 9223372036854775808.0 ? INT64_MAX : (int64_t)x;
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+# define THREADED 1
+#else
+# define THREADED 0
+#endif
+
+static fx_scripting_status execute(vm_stack *st, unit *u, fx_graph_instance *inst, uint8_t *base, uint32_t fo, uint32_t pc, void *result) {
+    fx_graph_runtime *rt = u->rt;
+    uint32_t fi = ((frame_head *)(base + fo))->function;
+    const fx_graph_function *fn = &u->fns[fi];
+    const uint32_t *code = u->code + fn->code, *ip = code + pc;
+    uint8_t *f = base + fo + sizeof(frame_head);
+    uint64_t left = rt->budget ? rt->budget : UINT64_MAX;
+/* Before anything that may run a graph again on this thread: where the
+ * stack is free from. */
+#define CALLING_OUT() (st->top = (size_t)(base - st->base) + fo + sizeof(frame_head) + fn->frame_size)
+
+#if THREADED
+    static const void *const labels[] = {
+# define FX_GRAPH_OP_LABEL(name, operands) &&op_##name,
+        FX_GRAPH_OPS(FX_GRAPH_OP_LABEL)
+# undef FX_GRAPH_OP_LABEL
+    };
+# define CASE(name) op_##name:
+# define NEXT() goto *labels[*ip]
+    NEXT();
+#else
+# define CASE(name) case FX_GRAPH_OP_##name:
+# define NEXT() goto dispatch
+dispatch:
+    switch (*ip) {
+#endif
+
+/* Operand k's place in the frame. */
+#define AT(k) (f + ip[k])
+#define BIN(name, T, expr) CASE(name) { T a = ld_##T(AT(2)), b = ld_##T(AT(3)); st_##T(AT(1), (expr)); ip += 4; NEXT(); }
+#define CMP(name, T, expr) CASE(name) { T a = ld_##T(AT(2)), b = ld_##T(AT(3)); st_bl(AT(1), (uint8_t)(expr)); ip += 4; NEXT(); }
+#define UN(name, D, S, expr) CASE(name) { st_##D(AT(1), (expr)(ld_##S(AT(2)))); ip += 3; NEXT(); }
+#define INTS(T, W, U)                                                                     \
+    BIN(ADD_##W, T, (int##U##_t)((uint##U##_t)a + (uint##U##_t)b))                        \
+    BIN(SUB_##W, T, (int##U##_t)((uint##U##_t)a - (uint##U##_t)b))                        \
+    BIN(MUL_##W, T, (int##U##_t)((uint##U##_t)a * (uint##U##_t)b))                        \
+    CASE(DIV_##W) CASE(MOD_##W) {                                                         \
+        int##U##_t a = ld_##T(AT(2)), b = ld_##T(AT(3));                                  \
+        if (FX_UNLIKELY(b == 0)) {                                                        \
+            raise_at_node(u, fi, (uint32_t)(ip - code), FX_GRAPH_ERROR_DIVIDE, "division by zero"); \
+            goto raised;                                                                  \
+        }                                                                                 \
+        bool is_div = *ip == FX_GRAPH_OP_DIV_##W;                                         \
+        int##U##_t r = b == -1 ? (is_div ? (int##U##_t)(0u - (uint##U##_t)a) : 0) : is_div ? a / b : a % b; \
+        st_##T(AT(1), r);                                                                 \
+        ip += 4;                                                                          \
+        NEXT();                                                                           \
+    }                                                                                     \
+    BIN(MIN_##W, T, a < b ? a : b)                                                        \
+    BIN(MAX_##W, T, a > b ? a : b)                                                        \
+    CASE(NEG_##W) { st_##T(AT(1), (int##U##_t)(0u - (uint##U##_t)ld_##T(AT(2)))); ip += 3; NEXT(); } \
+    CMP(EQ_##W, T, a == b) CMP(NE_##W, T, a != b) CMP(LT_##W, T, a < b) CMP(LE_##W, T, a <= b)
+#define FLOATS(T, W, SQRT, FLOOR, CEIL, ABS)                                              \
+    BIN(ADD_##W, T, a + b) BIN(SUB_##W, T, a - b) BIN(MUL_##W, T, a * b) BIN(DIV_##W, T, a / b) \
+    BIN(MIN_##W, T, a < b ? a : b) BIN(MAX_##W, T, a > b ? a : b)                         \
+    CASE(NEG_##W) { st_##T(AT(1), -ld_##T(AT(2))); ip += 3; NEXT(); }                    \
+    CMP(EQ_##W, T, a == b) CMP(NE_##W, T, a != b) CMP(LT_##W, T, a < b) CMP(LE_##W, T, a <= b) \
+    UN(ABS_##W, T, T, ABS) UN(SQRT_##W, T, T, SQRT) UN(FLOOR_##W, T, T, FLOOR) UN(CEIL_##W, T, T, CEIL)
+
+    INTS(i32, I32, 32)
+    INTS(i64, I64, 64)
+    FLOATS(f32, F32, sqrtf, floorf, ceilf, fabsf)
+    FLOATS(f64, F64, sqrt, floor, ceil, fabs)
+
+    CASE(NOT_B) { st_bl(AT(1), !ld_bl(AT(2))); ip += 3; NEXT(); }
+    BIN(AND_B, bl, a & b)
+    BIN(OR_B, bl, a | b)
+    BIN(XOR_B, bl, a ^ b)
+
+#define CONV(name, D, S, expr) CASE(name) { st_##D(AT(1), (expr)); ip += 3; NEXT(); }
+    CONV(I32_I64, i64, i32, (int64_t)ld_i32(AT(2)))
+    CONV(I32_F32, f32, i32, (float)ld_i32(AT(2)))
+    CONV(I32_F64, f64, i32, (double)ld_i32(AT(2)))
+    CONV(I64_I32, i32, i64, (int32_t)(uint32_t)(uint64_t)ld_i64(AT(2)))
+    CONV(I64_F32, f32, i64, (float)ld_i64(AT(2)))
+    CONV(I64_F64, f64, i64, (double)ld_i64(AT(2)))
+    CONV(F32_I32, i32, f32, to_i32(ld_f32(AT(2))))
+    CONV(F32_I64, i64, f32, to_i64(ld_f32(AT(2))))
+    CONV(F32_F64, f64, f32, (double)ld_f32(AT(2)))
+    CONV(F64_I32, i32, f64, to_i32(ld_f64(AT(2))))
+    CONV(F64_I64, i64, f64, to_i64(ld_f64(AT(2))))
+    CONV(F64_F32, f32, f64, (float)ld_f64(AT(2)))
+    CONV(B_I32, i32, bl, (int32_t)ld_bl(AT(2)))
+    CONV(I32_B, bl, i32, (uint8_t)(ld_i32(AT(2)) != 0))
+
+#define VEC(name, expr)                                    \
+    CASE(name) {                                           \
+        float r[4], a[4], b[4];                            \
+        uint32_t n = ip[4];                                \
+        memcpy(a, AT(2), 4 * n), memcpy(b, AT(3), 4 * n);  \
+        for (uint32_t i = 0; i < n; i++) r[i] = (expr);    \
+        memcpy(AT(1), r, 4 * n);                           \
+        ip += 5;                                           \
+        NEXT();                                            \
+    }
+    VEC(VADD, a[i] + b[i])
+    VEC(VSUB, a[i] - b[i])
+    VEC(VMUL, a[i] * b[i])
+    VEC(VDIV, a[i] / b[i])
+#undef VEC
+    CASE(VSCALE) {
+        float r[4], a[4], s = ld_f32(AT(3));
+        uint32_t n = ip[4];
+        memcpy(a, AT(2), 4 * n);
+        for (uint32_t i = 0; i < n; i++) r[i] = a[i] * s;
+        memcpy(AT(1), r, 4 * n);
+        ip += 5;
+        NEXT();
+    }
+    CASE(VDOT) {
+        float a[4], b[4], d = 0;
+        uint32_t n = ip[4];
+        memcpy(a, AT(2), 4 * n), memcpy(b, AT(3), 4 * n);
+        for (uint32_t i = 0; i < n; i++) d += a[i] * b[i];
+        st_f32(AT(1), d);
+        ip += 5;
+        NEXT();
+    }
+    CASE(VNEG) {
+        float a[4];
+        uint32_t n = ip[3];
+        memcpy(a, AT(2), 4 * n);
+        for (uint32_t i = 0; i < n; i++) a[i] = -a[i];
+        memcpy(AT(1), a, 4 * n);
+        ip += 4;
+        NEXT();
+    }
+    CASE(VLEN) {
+        float a[4], d = 0;
+        uint32_t n = ip[3];
+        memcpy(a, AT(2), 4 * n);
+        for (uint32_t i = 0; i < n; i++) d += a[i] * a[i];
+        st_f32(AT(1), sqrtf(d));
+        ip += 4;
+        NEXT();
+    }
+
+    CASE(NOP) { ip += 1; NEXT(); }
+    CASE(MOV4) { memcpy(AT(1), AT(2), 4); ip += 3; NEXT(); }
+    CASE(MOV8) { memcpy(AT(1), AT(2), 8); ip += 3; NEXT(); }
+    CASE(MOVN) { memmove(AT(1), AT(2), ip[3]); ip += 4; NEXT(); }
+    CASE(IN) { copy(AT(1), inst->memory + ip[2], ip[3]); ip += 4; NEXT(); }
+    CASE(OUT) { copy(inst->memory + ip[1], AT(2), ip[3]); ip += 4; NEXT(); }
+    CASE(SELF) { st_u64(AT(1), inst->self); ip += 2; NEXT(); }
+
+/* A jump back counts against the budget: a loop that never ends raises. */
+#define JUMP(to)                                                                          \
+    do {                                                                                  \
+        const uint32_t *t_ = code + (to);                                                 \
+        if (t_ <= ip && FX_UNLIKELY(--left == 0)) {                                       \
+            raise_at_node(u, fi, (uint32_t)(ip - code), FX_GRAPH_ERROR_BUDGET, "a loop ran past the budget"); \
+            goto raised;                                                                  \
+        }                                                                                 \
+        ip = t_;                                                                          \
+    } while (0)
+    CASE(JMP) { JUMP(ip[1]); NEXT(); }
+    CASE(JT) { if (ld_bl(AT(1))) JUMP(ip[2]); else ip += 3; NEXT(); }
+    CASE(JF) { if (!ld_bl(AT(1))) JUMP(ip[2]); else ip += 3; NEXT(); }
+
+    CASE(CALL) {
+        const callee *c = &u->calls[ip[1]];
+        uint32_t n = ip[3];
+        void *args[MAX_ARGS];
+        for (uint32_t i = 0; i < n; i++) args[i] = f + ip[4 + i];
+        CALLING_OUT();
+        c->invoke(c->context, args, ip[2] == FX_GRAPH_NONE ? NULL : AT(2));
+        if (FX_UNLIKELY(fx_scripting_raised())) {
+            locate_raise(u, fi, (uint32_t)(ip - code));
+            goto raised;
+        }
+        ip += 4 + n;
+        NEXT();
+    }
+    CASE(CALLG) {
+        const fx_graph_function *g = &u->fns[ip[1]];
+        uint32_t n = ip[3], nfo = fo + (uint32_t)sizeof(frame_head) + fn->frame_size;
+        if (FX_UNLIKELY((size_t)(base - st->base) + nfo + sizeof(frame_head) + g->frame_size > STACK_SIZE)) {
+            raise_at_node(u, fi, (uint32_t)(ip - code), FX_GRAPH_ERROR_STACK, "calls nested deeper than the graph stack holds");
+            goto raised;
+        }
+        frame_head *h = (frame_head *)(base + nfo);
+        *h = (frame_head){ip[1], (uint32_t)(ip - code) + 4 + n, ip[2], fo};
+        uint8_t *nf = (uint8_t *)(h + 1);
+        copy(nf, u->consts + g->constants, g->constants_size);
+        const fx_graph_slot *params = u->slots + g->params;
+        for (uint32_t i = 0; i < n; i++) copy(nf + params[i].offset, f + ip[4 + i], params[i].size);
+        fi = ip[1];
+        fn = g;
+        fo = nfo;
+        f = nf;
+        code = ip = u->code + g->code;
+        NEXT();
+    }
+    CASE(RET) {
+        const frame_head *h = (const frame_head *)(base + fo);
+        uint32_t src = ip[1];
+        if (h->caller == FX_GRAPH_NONE) {
+            if (result && src != FX_GRAPH_NONE) copy(result, f + src, fn->result_size);
+            return FX_SCRIPTING_OK;
+        }
+        uint8_t *cf = base + h->caller + sizeof(frame_head);
+        if (h->ret_result != FX_GRAPH_NONE) copy(cf + h->ret_result, f + src, fn->result_size);
+        fo = h->caller;
+        fi = ((const frame_head *)(base + fo))->function;
+        fn = &u->fns[fi];
+        code = u->code + fn->code;
+        ip = code + h->ret_pc;
+        f = cf;
+        NEXT();
+    }
+    CASE(EMIT) {
+        if (rt->events) {
+            CALLING_OUT();
+            fx_scripting_emit(rt->events, u->events[ip[1]], ip[2] == FX_GRAPH_NONE ? NULL : AT(2));
+            if (FX_UNLIKELY(fx_scripting_raised())) {
+                locate_raise(u, fi, (uint32_t)(ip - code));
+                goto raised;
+            }
+        }
+        ip += 3;
+        NEXT();
+    }
+    CASE(WAIT) {
+        float seconds = ld_f32(AT(1));
+        ip += 2;
+        return suspend(u, inst, base, fo, (uint32_t)(ip - code), fo + (uint32_t)sizeof(frame_head) + fn->frame_size, seconds);
+    }
+    CASE(NODE) {
+        if (rt->trace) CALLING_OUT(), rt->trace(rt->trace_context, u->module, fi, ip[1]);
+        ip += 2;
+        NEXT();
+    }
+
+#if !THREADED
+    }
+#endif
+raised:
+    return FX_SCRIPTING_RAISED;
+
+#undef CASE
+#undef NEXT
+#undef AT
+#undef BIN
+#undef CMP
+#undef UN
+#undef INTS
+#undef FLOATS
+#undef CONV
+#undef JUMP
+#undef CALLING_OUT
+}

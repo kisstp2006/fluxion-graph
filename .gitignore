@@ -13,6 +13,11 @@ zig-cache/
 # is the package cache rather than anything this repo owns.
 zig-pkg/
 
+# What `dotnet build` and `dotnet run` leave beside a project: derived, and
+# full of this machine's paths.
+bin/
+obj/
+
 # Ad-hoc builds that bypass `zig build` - `zig build-exe`, `zig build-lib`,
 # `zig test some_file.zig` - drop their output next to the source instead.
 *.exe
@@ -29,12 +34,11 @@ zig-pkg/
 *.dylib
 *.wasm
 
-# What a run that ended badly leaves behind. Large, machine-specific, and
-# worth nothing once the bug it came from is fixed. A dump is `core`, or
-# `core.` and the number of the process that dumped: not `core.*`, which is
-# also src/lib/core.zig.
+# What a run that ended badly leaves behind, in the folder it ran in (only
+# there: Code/Core is source, and a case-blind checkout reads it as core).
+# Large, machine-specific, and worth nothing once the bug is fixed.
 /core
-core.[0-9]*
+core.*
 *.stackdump
 vgcore.*
 

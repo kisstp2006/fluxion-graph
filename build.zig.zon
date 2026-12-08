@@ -2,32 +2,31 @@
 
 .{
     .name = .fluxion_graph,
-    .version = "0.1.0",
+    .version = "0.2.0",
     .minimum_zig_version = "0.17.0",
     .fingerprint = 0xf6eca3e69bb49f15,
-    // fluxion-json at the commit fluxion-script and the engine pin, so a
-    // program gets one copy of it.
     .dependencies = .{
-        // For what a script can call: the catalog its nodes come from.
-        .fluxion_script = .{
-            .url = "git+https://github.com/kisstp2006/fluxion-script#ed9c300fd471ba56acb55435c54b60ebc6889467",
-            .hash = "fluxion_script-0.2.1-rt2DKhfsFQBeWT5KHxUvBuXnH78dkJQvC6Ci9vyLzUtU",
+        .fluxion_scripting = .{
+            .url = "git+https://github.com/kisstp2006/fluxion-scripting#d29eb534f5b71ad88b6761166d770cc3de487c61",
+            .hash = "fluxion_scripting-0.1.0-vXCATlQ4AwDNwZlIORD6lNQLmUR6My2bytLPcfCFon6L",
         },
-        // The editor's widget draws with it: the commit the engine pins.
+        .fluxion_foundation = .{
+            .url = "git+https://github.com/kisstp2006/fluxion-foundation#9d0b64f90f89fbb0ad933b94d812b7b4372d1cf9",
+            .hash = "fluxion_foundation-0.1.0-mkzx8AyyAQCLaiu3DRcKkF_L0lcV6kkESZhzosA5Qf_o",
+        },
         .fluxion_ui = .{
-            .url = "git+https://github.com/kisstp2006/fluxion-ui#12325004a6d59f8e47d39a1a8faa75e10344cb97",
-            .hash = "fluxion_ui-0.2.3-lw4Ws_6xEABzfZN_Di9ujhdyU_iOjvvABVJYIgb3t_ff",
-        },
-        .fluxion_json = .{
-            .url = "git+https://github.com/kisstp2006/fluxion-json#7ea7e3c200cb47f76c3056e995f268ed4da40d77",
-            .hash = "fluxion_json-0.3.0-sFlLPTPzCAAdlyo9fJbMDSN7IZGgAhHo_F6PeQJ15w4P",
+            .url = "git+https://github.com/kisstp2006/fluxion-ui#750507113e28ce7cb1bde2ac4626886ae166e2b5",
+            .hash = "fluxion_ui-0.3.0-lw4Ws2xGGAB2ahL2fv1riyFaBI64cBUnshBRjq7JJPGT",
+            // Only the editor's tests use it.
+            .lazy = true,
         },
     },
     .paths = .{
         "build.zig",
         "build.zig.zon",
-        "src",
-        "tools",
+        "Code",
+        "UnitTests",
+        "Tools",
         "README.md",
         "LICENSE",
     },

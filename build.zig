@@ -2,82 +2,158 @@
 
 const std = @import("std");
 
+const c_flags: []const []const u8 = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" };
+const core_dir = "Code/Core/Graph/";
+const test_dir = "UnitTests/CoreTest/Graph/";
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // The core is always optimised: a Debug build of it says nothing.
+    const core_optimize: std.lang.Optimize = if (optimize == .debug) .fast else optimize;
+    const scripting = b.dependency("fluxion_scripting", .{ .target = target, .optimize = core_optimize });
+    const reflect = scripting.builder.dependency("fluxion_reflect", .{ .target = target, .optimize = core_optimize });
+    const deps: []const *std.Build.Step.Compile = &.{
+        nativeOf(scripting, "fluxion_scripting_static"),
+        nativeOf(reflect, "fluxion_reflect_static"),
+        nativeOf(reflect.builder.dependency("fluxion_json", .{ .target = target, .optimize = core_optimize }), "fluxion_json_static"),
+    };
 
-    const json = b.dependency("fluxion_json", .{ .target = target, .optimize = optimize });
-    const script = b.dependency("fluxion_script", .{ .target = target, .optimize = optimize });
+    const static = coreLibrary(b, target, core_optimize, "fluxion_graph_static", .static, &.{});
+    const native = b.step("native", "Build the C core as a static and a shared library, with its header");
+    native.dependOn(&b.addInstallArtifact(static, .{}).step);
+    b.getInstallStep().dependOn(native);
+    // The shared library uses scripting's and reflection's shared libraries,
+    // so a program holding them all has one host and one registry.
+    const shared = if (target.result.cpu.arch.isWasm()) null else blk: {
+        const lib = coreLibrary(b, target, core_optimize, "fluxion_graph", .dynamic, &.{ "-DFX_GRAPH_SHARED", "-DFX_GRAPH_BUILD", "-DFX_SCRIPTING_SHARED", "-DFX_REFLECT_SHARED" });
+        for ([_]*std.Build.Step.Compile{ nativeOf(scripting, "fluxion_scripting"), nativeOf(reflect, "fluxion_reflect") }) |dep| {
+            lib.root_module.linkLibrary(dep);
+            native.dependOn(&b.addInstallArtifact(dep, .{}).step);
+        }
+        native.dependOn(&b.addInstallArtifact(lib, .{}).step);
+        break :blk lib;
+    };
 
-    // The graphs, what is in them, how they are written and the nodes there
-    // are: no interface, so a game's runtime can read them as the editor
-    // does. A program that has fluxion-script and fluxion-json already
-    // builds `src/root.zig` over its own, so that a type is one type.
-    const mod = b.addModule("fluxion_graph", .{
-        .root_source_file = b.path("src/root.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "fluxion_json", .module = json.module("fluxion_json") },
-            .{ .name = "fluxion_script", .module = script.module("fluxion_script") },
-        },
-    });
+    // zig build test: the C API from C.
+    const libs = std.mem.concat(b.allocator, *std.Build.Step.Compile, &.{ &.{static}, deps }) catch @panic("out of memory");
+    const c_test = program(b, target, optimize, "fluxion-graph-c-tests", test_dir ++ "native_c.c", libs);
+    const run_c_test = b.addRunArtifact(c_test);
+    run_c_test.expectExitCode(0);
+    b.step("test", "Run the C API tests").dependOn(&run_c_test.step);
 
-    // The editor's widget: a graph drawn with fluxion-ui. Built over a
-    // program's own fluxion-ui in the same way.
-    const ui = b.dependency("fluxion_ui", .{ .target = target, .optimize = optimize });
-    const ui_mod = b.addModule("fluxion_graph_ui", .{
-        .root_source_file = b.path("src/ui/root.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{
-            .{ .name = "fluxion_graph", .module = mod },
-            .{ .name = "fluxion_ui", .module = ui.module("fluxion_ui") },
-            .{ .name = "fluxion_json", .module = json.module("fluxion_json") },
-            .{ .name = "fluxion_script", .module = script.module("fluxion_script") },
-        },
-    });
-
-    // The Flux a graph is made into, for a terminal.
-    const to_flux = b.addExecutable(.{ .name = "fluxion-graph-flux", .root_module = b.createModule(.{
-        .root_source_file = b.path("tools/to_flux.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "fluxion_graph", .module = mod }},
-    }) });
-    b.installArtifact(to_flux);
-
-    // zig build bench [-- --out graph.json]: building, writing, reading,
-    // checking and compiling graphs of thousands of nodes, made the same way
-    // every run. Always optimised: a debug build's timings say nothing.
-    const bench_optimize: std.lang.Optimize = if (optimize == .debug) .fast else optimize;
-    const bench_json = b.dependency("fluxion_json", .{ .target = target, .optimize = bench_optimize });
-    const bench_script = b.dependency("fluxion_script", .{ .target = target, .optimize = bench_optimize });
-    const bench_graph = b.createModule(.{
-        .root_source_file = b.path("src/root.zig"),
-        .target = target,
-        .optimize = bench_optimize,
-        .imports = &.{
-            .{ .name = "fluxion_json", .module = bench_json.module("fluxion_json") },
-            .{ .name = "fluxion_script", .module = bench_script.module("fluxion_script") },
-        },
-    });
-    const bench = b.addExecutable(.{ .name = "fluxion-graph-bench", .root_module = b.createModule(.{
-        .root_source_file = b.path("bench/bench.zig"),
-        .target = target,
-        .optimize = bench_optimize,
-        .imports = &.{
-            .{ .name = "fluxion_graph", .module = bench_graph },
-            .{ .name = "fluxion_script", .module = bench_script.module("fluxion_script") },
-        },
-    }) });
+    // zig build bench [-- --only NAME]
+    const bench = program(b, target, core_optimize, "fluxion-graph-bench", "Tools/Bench/bench.c", libs);
+    b.installArtifact(bench);
     const run_bench = b.addRunArtifact(bench);
     run_bench.addPassthruArgs();
-    b.step("bench", "Time building, reading, writing and compiling large graphs").dependOn(&run_bench.step);
+    b.step("bench", "Time the VM").dependOn(&run_bench.step);
 
-    const test_step = b.step("test", "Run the tests");
-    const tests = b.addTest(.{ .name = "fluxion-graph-tests", .root_module = mod });
-    test_step.dependOn(&b.addRunArtifact(tests).step);
-    const ui_tests = b.addTest(.{ .name = "fluxion-graph-ui-tests", .root_module = ui_mod });
-    test_step.dependOn(&b.addRunArtifact(ui_tests).step);
+    // zig build test-managed: the C# runtime layer and the compiler.
+    // zig build test-editor -Deditor [-- picture.png]: the editor, over Fluxion UI.
+    if (shared) |lib| {
+        const dotnet = b.option([]const u8, "dotnet", "Path to the .NET SDK's dotnet") orelse "dotnet";
+        const managed = dotnetRun(b, dotnet, "UnitTests/ToolsTest/GraphCompiler/Fluxion.Graph.Compiler.Tests.csproj", lib, scripting, reflect);
+        b.step("test-managed", "Run the C# layer's and the compiler's tests (.NET 10)").dependOn(&managed.step);
+        const with_editor = b.option(bool, "editor", "Add the editor's tests, which fetch Fluxion UI") orelse false;
+        if (with_editor) if (b.lazyDependency("fluxion_ui", .{ .target = target, .optimize = core_optimize })) |ui| {
+            const font = ui.builder.dependency("fluxion_font", .{ .target = target });
+            const editor = dotnetRun(b, dotnet, "UnitTests/EditorTest/GraphEditor/Fluxion.Graph.Editor.Tests.csproj", lib, scripting, reflect);
+            editor.addDirectoryArg2(nativeOf(ui, "fluxion_ui").getEmittedBin().dirname(), .{ .prefix = "--property:FluxionUiNativeDir=", .make_absolute = true });
+            editor.addFileArg2(ui.path("Code/RendererCore/UI/Managed/Fluxion.UI.csproj"), .{ .prefix = "--property:FluxionUiProject=", .make_absolute = true });
+            editor.addDirectoryArg2(nativeOf(font, "fluxion_font").getEmittedBin().dirname(), .{ .prefix = "--property:FluxionFontNativeDir=", .make_absolute = true });
+            editor.addFileArg2(font.path("Code/RendererCore/Fonts/Managed/Fluxion.Font.csproj"), .{ .prefix = "--property:FluxionFontProject=", .make_absolute = true });
+            editor.addArg("--");
+            editor.addPassthruArgs();
+            b.step("test-editor", "Run the editor's tests (.NET 10); a path after -- gets a picture of a graph").dependOn(&editor.step);
+        };
+    }
+
+    // zig build test-c3: the C3 module's tests, against the static libraries.
+    const c3c = b.option([]const u8, "c3c", "Path to the C3 compiler (c3c)") orelse "c3c";
+    const c3 = b.addSystemCommand(&.{ c3c, "compile-test", "--test-quiet" });
+    c3.addFileArg2(reflect.path("Code/Foundation/Reflection/C3/fluxion_reflect.c3"), .{ .make_absolute = true });
+    c3.addFileArg2(scripting.path("Code/Core/Scripting/C3/fluxion_scripting.c3"), .{ .make_absolute = true });
+    c3.addFileArg2(b.path(core_dir ++ "C3/fluxion_graph.c3"), .{ .make_absolute = true });
+    c3.addFileArg2(b.path(test_dir ++ "fluxion_graph_test.c3"), .{ .make_absolute = true });
+    for (libs) |lib| {
+        c3.addArg("-l");
+        c3.addFileArg2(lib.getEmittedBin(), .{ .make_absolute = true });
+    }
+    c3.addArg("--obj-out");
+    _ = c3.addOutputDirectoryArg2("c3-obj", .{ .make_absolute = true });
+    c3.addArg("-o");
+    _ = c3.addOutputFileArg2("fluxion-graph-c3-tests", .{ .make_absolute = true });
+    const c3_scratch = b.addWriteFiles();
+    _ = c3_scratch.add("README", "c3c working directory");
+    c3.setCwd(c3_scratch.getDirectory());
+    b.step("test-c3", "Run the C3 module's tests").dependOn(&c3.step);
+}
+
+/// A C library a dependency builds for its `native` step.
+/// `dotnet run` of a test project, given the native libraries and the C#
+/// projects of scripting and reflection as pinned.
+fn dotnetRun(b: *std.Build, dotnet: []const u8, project: []const u8, lib: *std.Build.Step.Compile, scripting: *std.Build.Dependency, reflect: *std.Build.Dependency) *std.Build.Step.Run {
+    const run = b.addSystemCommand(&.{ dotnet, "run", "--project" });
+    run.addFileArg(b.path(project));
+    run.addArgs(&.{ "--configuration", "Release" });
+    run.addDirectoryArg2(lib.getEmittedBin().dirname(), .{ .prefix = "--property:FluxionGraphNativeDir=", .make_absolute = true });
+    run.addDirectoryArg2(nativeOf(scripting, "fluxion_scripting").getEmittedBin().dirname(), .{ .prefix = "--property:FluxionScriptingNativeDir=", .make_absolute = true });
+    run.addDirectoryArg2(nativeOf(reflect, "fluxion_reflect").getEmittedBin().dirname(), .{ .prefix = "--property:FluxionReflectNativeDir=", .make_absolute = true });
+    run.addFileArg2(scripting.path("Code/Core/Scripting/Managed/Fluxion.Scripting.csproj"), .{ .prefix = "--property:FluxionScriptingProject=", .make_absolute = true });
+    run.addFileArg2(reflect.path("Code/Foundation/Reflection/Managed/Fluxion.Reflect.csproj"), .{ .prefix = "--property:FluxionReflectProject=", .make_absolute = true });
+    return run;
+}
+
+fn nativeOf(dep: *std.Build.Dependency, name: []const u8) *std.Build.Step.Compile {
+    const native = dep.builder.top_level_steps.get("native") orelse @panic("no native step");
+    for (native.step.dependencies.items) |step| {
+        const install = step.cast(std.Build.Step.InstallArtifact) orelse continue;
+        if (std.mem.eql(u8, install.artifact.name, name)) return install.artifact;
+    }
+    std.debug.panic("no {s} in the native step", .{name});
+}
+
+fn coreLibrary(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.lang.Optimize,
+    name: []const u8,
+    linkage: std.builtin.LinkMode,
+    defines: []const []const u8,
+) *std.Build.Step.Compile {
+    const m = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .pic = true });
+    includes(b, m);
+    m.addCSourceFile(.{ .file = b.path(core_dir ++ "Implementation/fluxion_graph.c"), .flags = std.mem.concat(b.allocator, []const u8, &.{ c_flags, defines }) catch @panic("out of memory") });
+    const lib = b.addLibrary(.{ .name = name, .linkage = linkage, .root_module = m });
+    if (linkage == .static) lib.bundle_compiler_rt = true;
+    lib.installHeader(b.path(core_dir ++ "fluxion_graph.h"), "fluxion_graph.h");
+    return lib;
+}
+
+/// A C program over the static libraries.
+fn program(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.lang.Optimize,
+    name: []const u8,
+    file: []const u8,
+    libs: []const *std.Build.Step.Compile,
+) *std.Build.Step.Compile {
+    const m = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+    includes(b, m);
+    m.addCSourceFile(.{ .file = b.path(file), .flags = c_flags });
+    for (libs) |lib| m.linkLibrary(lib);
+    return b.addExecutable(.{ .name = name, .root_module = m });
+}
+
+/// The library's own header, the Foundation's (basics, tests), and those of
+/// scripting and reflection it builds on.
+fn includes(b: *std.Build, m: *std.Build.Module) void {
+    m.addIncludePath(b.path(core_dir));
+    const foundation = b.dependency("fluxion_foundation", .{});
+    for ([_][]const u8{ "Basics", "Testing" }) |dir| m.addIncludePath(foundation.path(b.fmt("Code/Foundation/{s}", .{dir})));
+    const scripting = b.dependency("fluxion_scripting", .{});
+    m.addIncludePath(scripting.path("Code/Core/Scripting"));
+    m.addIncludePath(scripting.builder.dependency("fluxion_reflect", .{}).path("Code/Foundation/Reflection"));
 }

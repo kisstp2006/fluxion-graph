@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: BSD-2-Clause
+// The compiler end to end: an engine API given from C#, a graph built
+// through the model, written and read back as JSON, compiled, loaded into
+// the VM through the scripting host and run - hooks, a loop, a handler, a
+// call of its own, a wait, a method on its object, vectors, an error at its
+// node, a trace and a reload. Run with `zig build test-managed`.
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
+using Fluxion.Graph;
+using Fluxion.Graph.Compiler;
+using Fluxion.Reflect;
+using Fluxion.Scripting;
+
+#pragma warning disable CS0649 // written through reflection
+
+struct Body
+{
+    public float Health;
+}
+
+struct Vec2
+{
+    public float X, Y;
+}
+
+static unsafe class Program
+{
+    static int checks;
+    static readonly List<float> logged = [];
+    static ScriptHandles handles = null!;
+    static uint entityClass;
+
+    static void Check(bool condition, string what)
+    {
+        checks++;
+        if (!condition) throw new Exception("check failed: " + what);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void Add(void* context, void** args, void* result) => *(float*)result = *(float*)args[0] + *(float*)args[1];
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void Log(void* context, void** args, void* result) => logged.Add(*(float*)args[0]);
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void Heal(void* context, void** args, void* result)
+    {
+        var b = (Body*)handles.Get(*(ulong*)args[0], entityClass);
+        if (b == null)
+        {
+            FluxionScripting.Raise(1, "a dead entity");
+            return;
+        }
+        *(float*)result = b->Health += *(float*)args[1];
+    }
+
+    static Node Node(Function f, string kind, string member = "", string type = "")
+    {
+        var n = f.Add(kind);
+        n.Member = member;
+        n.Type = type;
+        return n;
+    }
+
+    static Function Hook(GraphFile g, string name, out Node start)
+    {
+        var f = new Function { Name = name, Kind = FunctionKind.Hook };
+        g.Functions.Add(f);
+        start = f.Add("entry");
+        return f;
+    }
+
+    /// <summary>The graph the test runs, version 2 with one more variable.</summary>
+    static GraphFile Mover(int version, out uint divide)
+    {
+        var g = new GraphFile { Name = "mover", Doc = "moves, counts, waits" };
+        g.Variables.Add(new() { Name = "total", Type = "float", Default = 1.5 });
+        g.Variables.Add(new() { Name = "count", Type = "int" });
+        g.Variables.Add(new() { Name = "pos", Type = "Vec2", Default = new JsonArray(1, 2), Exported = true });
+        if (version == 2) g.Variables.Insert(0, new() { Name = "extra", Type = "long", Default = 9 });
+
+        // update(dt): total = add(total, dt); acc = 0+1+2; log(acc); if total > 2, emit hit(total).
+        var u = Hook(g, "update", out var start);
+        u.Locals.Add(new() { Name = "acc", Type = "float" });
+        var total = Node(u, "var.get", "total");
+        var add = Node(u, "call", "add");
+        var set = Node(u, "var.set", "total");
+        u.Link(total, "value", add, "a");
+        u.Link(start, "dt", add, "b");
+        u.Link(add, "value", set, "value");
+        u.Link(start, "then", set, "in");
+        var loop = Node(u, "flow.for").Set("from", 0).Set("to", 3);
+        u.Link(set, "then", loop, "in");
+        var acc = Node(u, "local.get", "acc");
+        var sum = Node(u, "math.add");
+        var accSet = Node(u, "local.set", "acc");
+        u.Link(acc, "value", sum, "a");
+        u.Link(loop, "index", sum, "b");
+        u.Link(sum, "value", accSet, "value");
+        u.Link(loop, "body", accSet, "in");
+        var log = Node(u, "call", "log");
+        u.Link(loop, "then", log, "in");
+        u.Link(acc, "value", log, "x");
+        var more = Node(u, "compare.gt").Set("b", 2);
+        u.Link(set, "value", more, "a");
+        var branch = Node(u, "flow.branch");
+        u.Link(log, "then", branch, "in");
+        u.Link(more, "value", branch, "condition");
+        var emit = Node(u, "event.emit", "hit");
+        u.Link(branch, "true", emit, "in");
+        u.Link(set, "value", emit, "payload");
+
+        // on hit: count = count + 1.
+        var h = new Function { Name = "on_hit", Kind = FunctionKind.Handler, Event = "hit" };
+        g.Functions.Add(h);
+        var hs = h.Add("entry");
+        var count = Node(h, "var.get", "count");
+        var inc = Node(h, "math.add").Set("b", 1);
+        var countSet = Node(h, "var.set", "count");
+        h.Link(count, "value", inc, "a");
+        h.Link(inc, "value", countSet, "value");
+        h.Link(hs, "then", countSet, "in");
+
+        // twice(x) = x * 2, a function of its own.
+        var tw = new Function { Name = "twice", Params = [new("x", "float")], Result = "float" };
+        g.Functions.Add(tw);
+        var ts = tw.Add("entry");
+        var mul = Node(tw, "math.mul").Set("b", 2);
+        var ret = Node(tw, "return");
+        tw.Link(ts, "x", mul, "a");
+        tw.Link(mul, "value", ret, "value");
+        tw.Link(ts, "then", ret, "in");
+
+        // score() -> int: twice(count).
+        var sc = Hook(g, "score", out var ss);
+        var call = Node(sc, "graph.call", "twice");
+        var sret = Node(sc, "return");
+        sc.Link(Node(sc, "var.get", "count"), "value", call, "x");
+        sc.Link(ss, "then", call, "in");
+        sc.Link(call, "then", sret, "in");
+        sc.Link(call, "value", sret, "value");
+
+        // ready(): wait half a second, then count = 100.
+        var rd = Hook(g, "ready", out var rs);
+        var wait = Node(rd, "flow.wait").Set("seconds", 0.5);
+        var hundred = Node(rd, "var.set", "count").Set("value", 100);
+        rd.Link(rs, "then", wait, "in");
+        rd.Link(wait, "then", hundred, "in");
+
+        // touch(): log(self.heal(5)).
+        var to = Hook(g, "touch", out var tos);
+        var heal = Node(to, "call", "Entity.heal").Set("amount", 5);
+        var tlog = Node(to, "call", "log");
+        to.Link(Node(to, "self"), "value", heal, "self");
+        to.Link(tos, "then", heal, "in");
+        to.Link(heal, "then", tlog, "in");
+        to.Link(heal, "value", tlog, "x");
+
+        // move(): pos = pos + Vec2(1, 1) * 2; log(length(pos)).
+        var mv = Hook(g, "move", out var ms);
+        var one = Node(mv, "make", type: "Vec2").Set("X", 1).Set("Y", 1);
+        var scale = Node(mv, "math.scale").Set("b", 2);
+        var shift = Node(mv, "math.add");
+        var posSet = Node(mv, "var.set", "pos");
+        var len = Node(mv, "math.length");
+        var mlog = Node(mv, "call", "log");
+        mv.Link(one, "value", scale, "a");
+        mv.Link(Node(mv, "var.get", "pos"), "value", shift, "a");
+        mv.Link(scale, "value", shift, "b");
+        mv.Link(shift, "value", posSet, "value");
+        mv.Link(ms, "then", posSet, "in");
+        mv.Link(posSet, "value", len, "a");
+        mv.Link(posSet, "then", mlog, "in");
+        mv.Link(len, "value", mlog, "x");
+
+        // boom(): count = count / 0.
+        var bm = Hook(g, "boom", out var bs);
+        var div = Node(bm, "math.div").Set("b", 0);
+        var bset = Node(bm, "var.set", "count");
+        bm.Link(Node(bm, "var.get", "count"), "value", div, "a");
+        bm.Link(div, "value", bset, "value");
+        bm.Link(bs, "then", bset, "in");
+        divide = div.Id;
+        return g;
+    }
+
+    static int Main()
+    {
+        // The engine's API, from C#.
+        using var types = new Registry();
+        types.AddClrTypes();
+        var f32 = types.Of<float>();
+        var i32 = types.Of<int>();
+        var vec2 = types.Record<Vec2>("Vec2");
+        using var api = new ScriptApi(types);
+        api.AddFunction(new ScriptFunction("add", &Add, f32, [f32, f32], ["a", "b"], "a + b", flags: ApiDescription.PureFlag));
+        api.AddFunction(new ScriptFunction("log", &Log, default, [f32], ["x"]));
+        entityClass = api.AddClass("Entity", types.Record<Body>(), methods: new ScriptFunction("heal", &Heal, f32, [f32], ["amount"]));
+        uint hit = api.AddEvent("hit", f32);
+        api.AddEvent("moved", vec2);
+        uint update = api.AddHook("update", default, [f32], ["dt"]);
+        uint score = api.AddHook("score", i32);
+        uint ready = api.AddHook("ready"), touch = api.AddHook("touch"), move = api.AddHook("move"), boom = api.AddHook("boom");
+
+        // Its description, as the editor and the compiler read it.
+        var desc = ApiDescription.Parse(api.Describe());
+        Check(desc.Function("add") is { Pure: true } && desc.Function("log") is { Pure: false }, "pure as flagged");
+        Check(desc.Function("Entity.heal") is { } hl && hl.Params.Count == 2 && hl.Params[0].Type == desc.Handle, "a method takes the handle first");
+        Check(desc.Type("Vec2") is { Kind: TypeKind.Record, Size: 8 } v && v.Fields.Count == 2 && v.Fields[1] == new FieldInfo("Y", "float", 4), "a record's fields");
+        Check(desc.Hooks["score"].Result == "int" && desc.Events["hit"].Payload == "float" && desc.Float == "float" && desc.Int == "int", "hooks, events, scalars");
+
+        // The graph, through JSON and back.
+        var graph = Mover(1, out uint divide);
+        string json = graph.Write();
+        var read = GraphFile.Parse(json);
+        Check(read.Write() == json && read.Functions.Count == graph.Functions.Count && read.Variable("pos")!.Exported, "the file round trip");
+        var catalog = new Catalog(desc, read);
+        var upd = read.Function("update")!;
+        Check(catalog.Pins(upd, upd.Nodes[0]).Any(p => p.Name == "dt" && p.Type == "float" && p.Output), "the start gives the hook's parameters");
+        Check(catalog.Pins(upd, upd.Node(3)!) is var addPins && !addPins.Any(p => p.Exec), "a pure call has no run pins");
+        Check(catalog.Entries(upd).Any(e => e.Kind == "call" && e.Member == "Entity.heal" && e.Category == "Entity"), "the palette lists the methods");
+
+        var compiled = GraphCompiler.Compile(read, desc);
+        Check(compiled.Image != null, "compiled: " + string.Join("; ", compiled.Problems));
+
+        // Loaded into the VM through the host, on an entity.
+        using var events = new ScriptEvents(api);
+        var host = new ScriptHost(api, events);
+        var vm = new GraphRuntime(host, "graph", [GraphFile.Extension]);
+        Check(host.Load("res://mover.fxgraph", compiled.Image!, out ulong mover) == ScriptingStatus.Ok,
+              "loaded: " + string.Join("; ", host.Diagnostics(mover).Select(d => d.Message)));
+        handles = new ScriptHandles(api);
+        var hero = (Body*)NativeMemory.AllocZeroed((nuint)sizeof(Body));
+        hero->Health = 50;
+        ulong heroHandle = handles.Create(entityClass, hero);
+        var on = vm.CreateInstance(mover, heroHandle);
+        float Float(string name) => *(float*)on.Variable(name)!.Value.Address;
+        int Int(string name) => *(int*)on.Variable(name)!.Value.Address;
+        Check(Float("total") == 1.5f && Int("count") == 0, "the variables start at their defaults");
+
+        float dt = 0.25f;
+        void** args = stackalloc void*[] { &dt };
+        for (int i = 0; i < 3; i++) Check(host.CallHook(mover, update, (void*)on.Pointer, args) == ScriptingStatus.Ok, "update ran");
+        Check(Float("total") == 2.25f && logged.SequenceEqual([3f, 3f, 3f]), $"the loop and the pure call: {Float("total")} {string.Join(",", logged)}");
+        Check(Int("count") == 1, "the handler ran on the third, the one over 2");
+        int points = 0;
+        Check(host.CallHook(mover, score, (void*)on.Pointer, null, &points) == ScriptingStatus.Ok && points == 2, "a function of its own: " + points);
+
+        Check(host.CallHook(mover, ready, (void*)on.Pointer) == ScriptingStatus.Ok && vm.Waiting == 1 && Int("count") == 1, "waiting");
+        Check(vm.Tick(0.3) == 0 && vm.Tick(0.3) == 1 && vm.Waiting == 0 && Int("count") == 100, "went on after half a second");
+
+        logged.Clear();
+        Check(host.CallHook(mover, touch, (void*)on.Pointer) == ScriptingStatus.Ok && hero->Health == 55 && logged.SequenceEqual([55f]), "a method on self");
+        Check(host.CallHook(mover, move, (void*)on.Pointer) == ScriptingStatus.Ok && logged[^1] == 5, "vectors: " + logged[^1]);
+        var pos = *(Vec2*)on.Variable("pos")!.Value.Address;
+        Check(pos.X == 3 && pos.Y == 4, "pos moved");
+
+        Check(host.CallHook(mover, boom, (void*)on.Pointer) == ScriptingStatus.Raised, "a division by zero raises");
+        var ds = host.Diagnostics(mover);
+        Check(ds.Length == 1 && ds[0].Line == divide && ds[0].Code == (int)GraphError.Divide && Int("count") == 100, $"at its node: {ds.FirstOrDefault()}");
+
+        // Traced: the nodes light up as they run.
+        var traced = GraphCompiler.Compile(read, desc, trace: true);
+        Check(host.Reload(mover, traced.Image!) == ScriptingStatus.Ok, "reloaded with a trace");
+        var lit = new List<uint>();
+        vm.Traced += (_, _, n) => lit.Add(n);
+        host.CallHook(mover, score, (void*)on.Pointer, null, &points);
+        var scoreFn = read.Function("score")!;
+        Check(lit.Count == 5 && lit[0] == scoreFn.Nodes[0].Id && lit[^1] == scoreFn.Nodes[2].Id, "traced: " + string.Join(",", lit));
+
+        // Reloaded with one more variable: the rest carried over by name.
+        var v2 = GraphCompiler.Compile(Mover(2, out _), desc);
+        Check(host.Reload(mover, v2.Image!) == ScriptingStatus.Ok, "reloaded");
+        Check(Float("total") == 2.25f && Int("count") == 100 && *(long*)on.Variable("extra")!.Value.Address == 9, "migrated");
+
+        // What the compiler refuses, at the node.
+        var bad = Mover(1, out _);
+        var bu = bad.Function("update")!;
+        var nope = Node(bu, "call", "nope");
+        bu.Link(bu.Nodes.First(n => n.Kind == "flow.branch"), "false", nope, "in");
+        bad.Functions.Add(new Function { Name = "nohook", Kind = FunctionKind.Hook });
+        var problems = GraphCompiler.Compile(bad, desc).Problems;
+        Check(problems.Count == 2 && problems.Any(p => p.Function == "update" && p.Node == nope.Id && p.Message.Contains("nope")) &&
+              problems.Any(p => p.Function == "nohook"), "problems: " + string.Join("; ", problems));
+
+        // The C# opcodes are the C core's.
+        for (var op = Op.Nop; op < Op.Count; op++)
+            Check(GraphRuntime.OpInfo(op).Name?.Replace("_", "") == op.ToString().ToUpperInvariant().Replace("TO", ""), $"opcode {op}");
+        Check(GraphRuntime.OpInfo(Op.Count).Name == null, "as many opcodes");
+
+        // The instance, then the host, then the VM it runs on.
+        on.Dispose();
+        host.Dispose();
+        vm.Dispose();
+        handles.Dispose();
+        NativeMemory.Free(hero);
+        Console.WriteLine($"Fluxion.Graph.Compiler: {checks} checks passed");
+        return 0;
+    }
+}

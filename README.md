@@ -1,139 +1,173 @@
 # Fluxion Graph
 
 Scripts drawn as graphs of nodes, for the [Fluxion engine](https://github.com/kisstp2006/fluxion-engine).
+A graph compiles to bytecode that a small VM in C runs as one more runtime
+of [Fluxion Scripting](https://github.com/kisstp2006/fluxion-scripting)'s
+host, so it calls the same engine functions, handles the same events and is
+called as the same hooks as every other language, and reloads while the
+game runs. The model, the compiler and the editor are C#, where a graph is
+easy to work on; what runs it is C, where it is fast.
 
-A graph is not a language of its own with a machine of its own. It compiles to [Flux](https://github.com/kisstp2006/fluxion-script), and the Flux VM runs it as it runs Flux written by hand. O3DE's Script Canvas does the same with Lua. A graph and a Flux file therefore:
+![A graph in the editor](Data/Docs/graph-editor.png)
 
-- use the same engine and the same `app`;
-- can import each other;
-- reload while the game runs;
-- show their `@export`s in the editor's Inspector;
-- ship compiled.
+| Part | What it is |
+| --- | --- |
+| `Code/Core/Graph/` | The image format and the VM: the C header and core (`Implementation/`), the C3 module (`C3/`) and the thin C# layer (`Managed/`, `Fluxion.Graph`). |
+| `Code/Tools/Libs/GraphCompiler/` | `Fluxion.Graph.Compiler`: the graph's file, the catalog of nodes read from the engine's API, and the compiler. |
+| `Code/Editor/GraphEditor/` | `Fluxion.Graph.Editor`: the view on [Fluxion UI](https://github.com/kisstp2006/fluxion-ui) - the canvas, its theme, the layout and what the pointer and keys do. |
 
 ## A graph
 
-A `.fxgraph` file is one struct of Flux's, drawn:
+A `.fxgraph` file is JSON: the graph's **variables**, one copy on each
+object it is on, and its **functions**, each a graph of nodes:
 
-- **variables**, the struct's fields (`@export` ones shown in the Inspector);
-- **signals**, the struct's own;
-- **functions**, each the graph of nodes that is its body. An *event* is one the engine calls (`update`, `input`) or a signal's handler; any other function is one that nodes and scripts call.
+- a **hook** is one the engine calls (`update`, `ready`): its parameters
+  and result are the hook's;
+- a **handler** is called with an event's payload;
+- any other function is the graph's own, which its nodes call.
 
-A node is either:
-
-- an **action**, run in order along the links of its run pins;
-- an **expression**, worked out when an action wants its value.
-
-As the struct a `.flux` file is, a graph goes onto an entity as its `Script`.
-
-The file is JSON. A node's `kind` is the name the catalog gives it (`flow.branch`, `call:Transform2D.rotate`), and a link joins two pins by their names. A graph therefore keeps every node a newer catalog or a missing plugin has, and a catalog that reorders a kind's pins breaks no link.
+A node is either an **action**, run in order along the links of its run
+pins - a set, a call, a branch, a loop, a wait - or **pure**, worked out
+where an action wants its value: math, a comparison, a get, a literal, an
+engine function marked pure. A node's `kind` is the catalog's name for it
+(`flow.branch`, `math.add`, `call`), and a link joins two pins by their
+names, so a file keeps every node a newer catalog or a missing plugin has.
 
 ```json
-{
-  "fluxion_graph": 1,
-  "name": "Door",
-  "variables": [{ "name": "speed", "type": "float", "default": 2.0, "exported": true }],
-  "functions": [
-    {
-      "name": "update",
-      "kind": "event",
-      "params": [{ "name": "dt", "type": "float" }],
-      "nodes": [
-        { "id": 1, "kind": "entry" },
-        { "id": 2, "kind": "call:Transform2D.rotate", "at": [240.0, 0.0] }
-      ],
-      "links": [{ "from": { "node": 1, "pin": "then" }, "to": { "node": 2, "pin": "run" } }],
-      "next_id": 3
-    }
-  ]
-}
+{"fluxion_graph": 2, "name": "mover",
+ "variables": [{"name": "total", "type": "float", "default": 1.5}],
+ "functions": [{"name": "update", "kind": "hook",
+   "nodes": [{"id": 1, "kind": "entry", "at": [0, 0]},
+             {"id": 2, "kind": "var.get", "at": [0, 120], "member": "total"},
+             {"id": 3, "kind": "call", "at": [200, 80], "member": "add"},
+             {"id": 4, "kind": "var.set", "at": [400, 0], "member": "total"}],
+   "links": [{"from": {"node": 1, "pin": "then"}, "to": {"node": 4, "pin": "in"}},
+             {"from": {"node": 2, "pin": "value"}, "to": {"node": 3, "pin": "a"}},
+             {"from": {"node": 1, "pin": "dt"}, "to": {"node": 3, "pin": "b"}},
+             {"from": {"node": 3, "pin": "value"}, "to": {"node": 4, "pin": "value"}}],
+   "next_id": 5}]}
 ```
 
-## Pieces
+## Compiled
 
-| | What it is |
-| --- | --- |
-| `model` | What a graph's file holds: `File`, `Variable`, `Signal`, `Function`, `Node`, `Link`. |
-| `Graph` | A graph read, changed and written: its file and the memory it lives in, with the edits an editor makes (imports, functions, variables, signals, nodes, links, a pin's value, comments), and `copy` and `paste`: nodes as clipboard text (`model.Clip`), put back as new nodes. |
-| `collapse` | Nodes of a function made a function of their own, with a call of it where they were: the values coming in its parameters, the one going out its result. |
-| `catalog` | The kinds of node there are, each with its pins and the node it makes: built from `flux.service.catalog` and the graph's own variables, signals and functions; and `check`, the links checked by their pins' types. |
-| `tools/to_flux.zig` | `fluxion-graph-flux <file.fxgraph>`: the Flux a graph is made into, for a terminal. |
-| `compile` | A graph made into Flux text, with each line kept with the node it came from (`Compiled.lineAt`), and what cannot be written said at its node (`Problem`). With `Options.trace`, a call before each node that runs, for a program watching the game to light it. |
+```csharp
+var api = ApiDescription.Parse(scriptApi.Describe());   // what the engine gives
+var result = GraphCompiler.Compile(GraphFile.Parse(json), api, trace: editing);
+if (result.Image == null) foreach (var p in result.Problems) Console.WriteLine(p);   // "update, node 7: ..."
 
-## Nodes
-
-A node that calls carries what it calls in the file: what it is called on (`self`, the entity, a component, a global or module, or what its `target` pin is given), the name, its argument pins in order, and whether it gives a value, runs in order and is waited for. A graph therefore compiles with nothing but itself, and a game's runtime needs no catalog.
-
-The other kinds:
-
-| Kind | What it is |
-| --- | --- |
-| `entry` | Where a function starts: `then`, and its parameters as outputs. |
-| `var.get`, `var.set` | Read or set the variable `member`. |
-| `signal.emit` | Emit the signal `member`, its parameters as inputs. |
-| `literal` | The value its `value` pin is given, as a `type`. |
-| `math.*`, `compare.*`, `logic.*`, `make.vec2/vec3/color`, `convert.to_float/to_int`, `self`, `self.entity` | Expressions. |
-| `flow.branch` | `condition`, and the runs `true` and `false`. |
-| `flow.sequence` | The runs `then_0`, `then_1`, and on, one after another. |
-| `flow.for_each`, `flow.repeat`, `flow.while` | Loops: `body`, then `then`. `item` and `index` inside. |
-| `flow.wait`, `flow.print`, `flow.return` | `await wait(seconds)`, `print(value)`, `return`. |
-| `reroute`, `flow.reroute` | A point a value's link (`in` to `out`) or a run's (`run` to `then`) is led through: nothing in the Flux. |
-
-`member.get` and `member.set` read and set a field of what their `call` names, as a call is made on it.
-
-Run pins are `run` in and `then` out; a call's value is `result`.
-
-## The catalog
-
-No node of the engine's is written here. `catalog.build` reads them from `flux.service.catalog`, which is the place Flux's completions come from, so whatever the engine, the project's Flux or a plugin gives scripts is a node too:
-
-- each method of a component, on the graph's entity, and of any of the host's types, on a value a link brings;
-- each field, as a node that reads it and one that sets it;
-- each global's methods (`app.find`);
-- each hook (`update`) as an event that starts a function;
-- each built-in function, and each function of a file the graph may import, with the import added with the node.
-
-A method is an action: it runs in order. A built-in that changes nothing (`clamp`, `vec2`), and a Flux function marked `@pure`, is an expression. A Flux function's `@node("Weather", "cloud")` puts it in the chooser's group `Weather`, with the icon `cloud`.
-
-## The editor widget
-
-`fluxion_graph_ui` draws a function's graph with [fluxion-ui](https://github.com/kisstp2006/fluxion-ui), as [fluxion-code](https://github.com/kisstp2006/fluxion-code) draws code. It has these parts:
-
-| | What it is |
-| --- | --- |
-| `View` | The graph drawn: a canvas with a grid, each node a box with a coloured header, its inputs down the left and outputs down the right, each pin a dot in its type's colour (the run white), and links hanging from output to input. `pointer` and `key` do what the hand does to it. |
-| `Canvas` | What a view keeps between frames: where it is moved to and how near, which nodes are picked, and what the pointer is doing. |
-| `Theme` | Its colours, a pin's by its type and a header's by what the node does. |
-| `layout` | Where the nodes and pins are: sizes, pin points, what is under a point, a link's curve. Arithmetic only, so the view draws and the pointer finds the same places. |
-
-What the hand does to it:
-
-- the wheel zooms about the pointer, and the middle button (or Alt and the left) moves the canvas;
-- a press picks a node (with Shift, adds or takes one out), and a drag moves what is picked;
-- a drag from a pin draws a link, which is made if it is let go on a pin that fits;
-- a drag from an input a link feeds takes that link off;
-- a drag on nothing picks what is in its box;
-- Delete, Ctrl+A and F take out, pick all and show all;
-- C draws a comment round what is picked; its header moves it with the nodes in it, its corner sizes it;
-- a second press on a link leads it through a reroute point;
-- a second press on a call of the graph's own function asks to open it (`Outcome.enter`);
-- `copy` and `paste` give what is picked as clipboard text and put it back; D duplicates;
-- `Canvas.glow` lights nodes' edges: the ones a game ran just now.
-
-What a pin is given, and which node to make (`Outcome.choose`: let go on nothing, a second press, the right button), are the program's to ask. Each `Outcome` that says `changed` is one step to undo.
-
-## A game of both
-
-`examples/graph-flux-game` is a small game that a Flux runner and referee and a graph score play, and that the swapped scene plays the other way round: a graph runner and referee, and a Flux score. Its `tools/run.sh <fluxion-runtime>` plays both, and each referee says whether calls, signals, structs and everything else crossed between the two as they should.
-
-## Building
-
-Zig 0.17.0.
-
-```
-zig build test
-zig build bench    # timings; -- --out graph.json writes them as fluxion-bench-v1
+using var vm = new GraphRuntime(host, extensions: [".fxgraph"]);
+host.Load("res://mover.fxgraph", result.Image, out ulong mover);
+using var onHero = vm.CreateInstance(mover, heroHandle);   // its variables; Self gives heroHandle
+host.CallHook(mover, update, (void*)onHero.Pointer, args);
+vm.Tick(dt);                                                // the calls that wait go on
 ```
 
-## License
+```c
+fx_graph_runtime *vm;
+fx_graph_runtime_create(host, NULL, &vm);               /* images ending in .fxgb */
+uint64_t door;
+fx_scripting_host_load(host, "res://door.fxgb", 15, image, size, &door);
+fx_graph_instance *on_door;
+fx_graph_instance_create(vm, door, entity, &on_door);
+fx_scripting_host_call_hook(host, door, update, on_door, args, NULL);
+fx_graph_tick(vm, dt);
+```
 
-BSD-2-Clause.
+```c3
+Runtime vm = graph::runtime(host)!;
+host.load("res://door.fxgb", image, &door)!;
+Instance on_door = vm.instance(door, entity)!;
+host.call_hook(door, update, (void*)on_door, { &dt })!;
+```
+
+## How it holds together
+
+- **The image is checked once.** It names what it calls - engine
+  functions and events by name, with their parameters' type names - and
+  the VM finds them when it loads, so an image outlives a rebuilt engine,
+  and refuses one whose functions changed. Every instruction is verified
+  then: operands inside their frame and aligned for their type, jumps onto
+  instructions, calls that give what the callee takes. Running checks
+  nothing.
+- **A frame is the function's constants, then its values.** A call copies
+  the constants - a function's locals among them, so the copy sets them -
+  and every operand is an offset in the frame. Math is typed (int, long,
+  float, double, bool, and vectors of 2 to 4 floats); an engine function is
+  called straight through its pointer.
+- **A wait costs nothing until it waits.** A call that waits takes its
+  frames off the stack into a fiber, which `tick` puts back.
+- **Errors name the node.** A division by zero, a loop past its budget, an
+  engine function that raised: each is reported against the graph's file,
+  with the node's id as its line, through the host's diagnostics.
+- **A reload keeps the game.** Instances stay put; their variables are
+  carried over by name and type into the new layout.
+- **The editor lights what runs.** Compiled with `trace`, a node tells the
+  editor it ran (`GraphRuntime.Traced`), which it shows as a glow; what a
+  pin held is shown beside it.
+
+## The editor
+
+`GraphView` draws a function on a Fluxion UI frame and takes the pointer
+and the keys; `Canvas` keeps where the view is and what is picked. Dark,
+rounded nodes on a grid, each with a header in its category's colour, pins
+and links coloured by type, math and logic as their symbol alone. The wheel
+zooms about the pointer, the middle button pans; a drag from a pin draws a
+link, from a fed input takes it off; a box picks; Delete, Ctrl+A, F, C (a
+comment round what is picked), D (a copy); a second press on a link leads
+it through a reroute point, on a call of the graph's own function opens it.
+What it asks of the program - a node to make, a function to open - it says
+in its `Outcome`.
+
+## Speed
+
+`zig build bench`, on one core of a Ryzen 7 3750H:
+
+| | |
+| --- | --- |
+| fib(32), recursive, graph calls | 177 ms |
+| a loop of 50 million adds | 537 ms (10.7 ns a turn) |
+| an engine function called in a loop | 11.5 ns |
+| the graph's own function called in a loop | 18.9 ns |
+| a hook called, empty | 14.5 ns |
+| a hook called, one instance at a time | 25.6 ns |
+| a hook called on 1024 instances at once, each | 21.6 ns |
+| an event emitted to 1024 handlers, each | 22.1 ns |
+| a wait and its resume | 41.9 ns |
+| an image loaded and verified | 7.4 us |
+
+The graphs this replaces compiled to Flux and ran on its VM: the same
+fib(32) took 275 to 430 ms and the loop 0.9 to 1.2 s there, timed as whole
+processes, start-up and all, so this is 1.5 to 2.4 times as fast.
+
+## Install
+
+```bash
+zig build native      # zig-out: fluxion_graph (shared), fluxion_graph_static, and fluxion_graph.h
+```
+
+A C or C3 program links `fluxion_graph_static` with Fluxion Scripting's,
+Reflect's and JSON's static libraries, or the shared `fluxion_graph` with
+`FX_GRAPH_SHARED` defined. `Fluxion.Graph` loads the shared library from
+beside the program and builds on `Fluxion.Scripting`; the compiler and the
+editor are plain C#. Their dependencies are fetched by the build.
+
+## The tests
+
+| Folder | What is in it |
+| --- | --- |
+| `UnitTests/CoreTest/Graph/` | The C and C3 tests, on images laid out by hand. |
+| `UnitTests/ToolsTest/GraphCompiler/` | An API given from C#, a graph built, written and read back, compiled, loaded and run: hooks, a loop, a handler, a wait, a method on its object, vectors, an error at its node, a trace, a reload. |
+| `UnitTests/EditorTest/GraphEditor/` | The editor without a window: frames read back as commands, and the pointer and keys acting on a graph. |
+| `Tools/Bench/` | The benchmark. |
+
+```bash
+zig build test                          # the C tests
+zig build bench                         # the VM timed
+zig build test-c3 -Dc3c=<c3c>           # the C3 module
+zig build test-managed                  # the C# layer and the compiler (.NET 10)
+zig build test-editor -Deditor          # the editor; -- picture.png draws one
+```
+
+## Licence
+
+`SPDX-License-Identifier: BSD-2-Clause` - see [LICENSE](LICENSE).
