@@ -616,7 +616,8 @@ static bool rt_find(void *context, void *unit_, fx_reflect_str name, const fx_re
 }
 
 /* An instance's variables laid out for u: each at its initial value, or
- * what old held under the same name and type. */
+ * what old held under the same name and type: the same type the registry
+ * gave, so one a reload laid out otherwise starts at its initial value. */
 static uint8_t *variables_for(const unit *u, const unit *old, const uint8_t *old_memory) {
     const fx_graph_header *h = u->h;
     uint8_t *m = aalloc(h->instance_size ? h->instance_size : 1);
@@ -628,8 +629,7 @@ static uint8_t *variables_for(const unit *u, const unit *old, const uint8_t *old
         if (!old) continue;
         for (uint32_t k = 0; k < old->h->variables.count; k++) {
             const fx_graph_variable *w = &old->vars[k];
-            if (same(text(u, v->name), v->name.len, text(old, w->name), w->name.len) &&
-                same(text(u, v->type), v->type.len, text(old, w->type), w->type.len) && v->size == w->size) {
+            if (u->var_types[i] == old->var_types[k] && same(text(u, v->name), v->name.len, text(old, w->name), w->name.len)) {
                 memcpy(m + v->offset, old_memory + w->offset, v->size);
                 break;
             }
