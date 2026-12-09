@@ -92,6 +92,7 @@ sealed class Module(Catalog catalog, bool trace)
         {
             if (!names.Add(v.Name)) throw new CompileError(0, $"two variables called {v.Name}");
             var t = Type(v.Type);
+            if (HoldsText(t)) throw new CompileError(0, $"the variable {v.Name} holds text, which a variable can't keep yet: it would outlive the code it is in");
             int a = Math.Clamp(t.Alignment, 1, 16);
             size = (size + a - 1) & -a;
             Variables[v.Name] = (size, t);
@@ -109,6 +110,9 @@ sealed class Module(Catalog catalog, bool trace)
         Image.Imports.Add(new(kind, name, signature));
         return imports[(kind, name)] = (uint)(Image.Imports.Count - 1);
     }
+
+    /// <summary>Whether a value of <paramref name="t"/> is or has text, which points into the code it came from.</summary>
+    public bool HoldsText(TypeInfo t) => t.Kind == TypeKind.String || t.Kind == TypeKind.Record && t.Fields.Any(field => HoldsText(Type(field.Type)));
 
     /// <summary>"a,b:r", as the VM checks an import's or a function's against the engine.</summary>
     public static string Signature(IEnumerable<string> types, string result) => string.Join(",", types) + ":" + result;
@@ -135,6 +139,7 @@ sealed class Module(Catalog catalog, bool trace)
                     break;
                 case TypeKind.Float when t.Size == 4: BinaryPrimitives.WriteSingleLittleEndian(b, (float)Number(v)); break;
                 case TypeKind.Float when t.Size == 8: BinaryPrimitives.WriteDoubleLittleEndian(b, Number(v)); break;
+                case TypeKind.String: throw new CompileError(node, "text is given to a call or a local, not kept in a record's field");
                 case TypeKind.Record:
                     for (int i = 0; i < t.Fields.Count; i++)
                     {
@@ -248,7 +253,15 @@ sealed class FunctionCompiler(Module m, Function f, uint index)
         return new(at, true);
     }
 
-    Val Constant(TypeInfo t, JsonNode? v) => new(Constant(m.Bytes(t, v, node), t.Alignment), t);
+    /// <summary>A value set on a pin: a constant, or text pointed at in the image's strings by a TEXT instruction.</summary>
+    Val Constant(TypeInfo t, JsonNode? v)
+    {
+        if (t.Kind != TypeKind.String) return new(Constant(m.Bytes(t, v, node), t.Alignment), t);
+        var d = Alloc(t);
+        var (offset, length) = m.Image.Text(v is null ? "" : v.GetValueKind() == JsonValueKind.String ? v.GetValue<string>() : v.ToJsonString());
+        Op(Graph.Op.Text, d, offset, length);
+        return d;
+    }
 
     // ------------------------------------------------------------------ code
 

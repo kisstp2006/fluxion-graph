@@ -164,6 +164,9 @@ typedef struct fx_graph_line {
  *   op_T F dst, F a               NEG, ABS..CEIL, NOT, the conversions A_B
  *   Vop F dst, F a, F b, N        VADD..VDIV, VSCALE (b one F32), VDOT (dst F32)
  *   VNEG/VLEN F dst, F a, N       N floats: 2 to 4
+ *   TEXT F dst, N offset, N len   text (fx_reflect_str) of len bytes of the
+ *                                 strings section from offset: the image's,
+ *                                 so it lasts as long as the code
  *
  * An integer wraps; division by zero raises; a float converted to an
  * integer it does not fit is clamped (NaN is 0). A comparison gives B.
@@ -182,7 +185,7 @@ typedef struct fx_graph_line {
     X(NOT_B, 2) X(AND_B, 3) X(OR_B, 3) X(XOR_B, 3) \
     X(I32_I64, 2) X(I32_F32, 2) X(I32_F64, 2) X(I64_I32, 2) X(I64_F32, 2) X(I64_F64, 2) \
     X(F32_I32, 2) X(F32_I64, 2) X(F32_F64, 2) X(F64_I32, 2) X(F64_I64, 2) X(F64_F32, 2) X(B_I32, 2) X(I32_B, 2) \
-    X(VADD, 4) X(VSUB, 4) X(VMUL, 4) X(VDIV, 4) X(VSCALE, 4) X(VDOT, 4) X(VNEG, 3) X(VLEN, 3)
+    X(VADD, 4) X(VSUB, 4) X(VMUL, 4) X(VDIV, 4) X(VSCALE, 4) X(VDOT, 4) X(VNEG, 3) X(VLEN, 3)     X(TEXT, 3)
 
 typedef enum fx_graph_op {
 #define FX_GRAPH_OP_ENUM(name, operands) FX_GRAPH_OP_##name,

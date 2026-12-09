@@ -85,11 +85,12 @@ public static class Layout
     public static string Label(Pin p, Shape s) =>
         (p.Exec && p.Name is "in" or "then") || (s.Operator && p.Name is "a" or "b" or "value") || (s.Reroute) ? "" : p.Name;
 
-    /// <summary>What an input no link feeds is given, short: its value or its type's zero; null for a run or a type with none.</summary>
+    /// <summary>What an input no link feeds is given, short: its value, the default the API describes, or its type's
+    /// zero; null for a run or a type with none.</summary>
     public static string? ValueText(Catalog cat, Node n, Pin p)
     {
         if (p.Exec || p.Output) return null;
-        var v = n.Values.GetValueOrDefault(p.Name) ?? Catalog.DefaultValue(cat.Api.Type(p.Type));
+        var v = n.Values.GetValueOrDefault(p.Name) ?? cat.DescribedDefault(n, p.Name) ?? Catalog.DefaultValue(cat.Api.Type(p.Type));
         if (v == null) return null;
         string text = v is JsonArray a ? "(" + string.Join(", ", a.Select(x => x?.ToJsonString() ?? "0")) + ")" : v.ToJsonString();
         return text.Length > 14 ? text[..12] + "…" : text;

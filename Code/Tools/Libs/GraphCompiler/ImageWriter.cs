@@ -25,10 +25,25 @@ public sealed class ImageWriter
 
     const int HeaderSize = 88;
 
+    readonly MemoryStream texts = new();
+    readonly Dictionary<string, (uint, uint)> textAt = [];
+
+    /// <summary>Where <paramref name="text"/> is in the strings section, for a TEXT instruction: the texts go first,
+    /// so where each is is known while the code is written.</summary>
+    public (uint Offset, uint Length) Text(string text)
+    {
+        if (textAt.TryGetValue(text, out var n)) return n;
+        var b = Encoding.UTF8.GetBytes(text);
+        n = ((uint)texts.Length, (uint)b.Length);
+        texts.Write(b);
+        return textAt[text] = n;
+    }
+
     public byte[] Write()
     {
         var strings = new MemoryStream();
-        var at = new Dictionary<string, (uint, uint)>();
+        texts.WriteTo(strings);
+        var at = new Dictionary<string, (uint, uint)>(textAt);
         (uint, uint) Name(string s)
         {
             if (at.TryGetValue(s, out var n)) return n;

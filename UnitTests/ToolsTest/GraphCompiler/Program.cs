@@ -43,6 +43,17 @@ static unsafe class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static void Log(void* context, void** args, void* result) => logged.Add(*(float*)args[0]);
 
+    /// <summary>Its text's UTF-8 bytes, counted, and the text kept to be read.</summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void Measure(void* context, void** args, void* result)
+    {
+        var text = (ReflectStr*)args[0];
+        measured.Add(text->ToString());
+        *(float*)result = text->Length;
+    }
+
+    static readonly List<string> measured = [];
+
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static void Heal(void* context, void** args, void* result)
     {
@@ -174,6 +185,19 @@ static unsafe class Program
         mv.Link(posSet, "then", mlog, "in");
         mv.Link(len, "value", mlog, "x");
 
+        // greet(): log(measure("héllo")), then log(measure("")), the second text left unset.
+        var gr = Hook(g, "greet", out var gs);
+        var hello = Node(gr, "call", "measure").Set("text", "héllo");
+        var glog = Node(gr, "call", "log");
+        var empty = Node(gr, "call", "measure");
+        var elog = Node(gr, "call", "log");
+        gr.Link(gs, "then", hello, "in");
+        gr.Link(hello, "then", glog, "in");
+        gr.Link(hello, "value", glog, "x");
+        gr.Link(glog, "then", empty, "in");
+        gr.Link(empty, "then", elog, "in");
+        gr.Link(empty, "value", elog, "x");
+
         // boom(): count = count / 0.
         var bm = Hook(g, "boom", out var bs);
         var div = Node(bm, "math.div").Set("b", 0);
@@ -196,12 +220,14 @@ static unsafe class Program
         using var api = new ScriptApi(types);
         api.AddFunction(new ScriptFunction("add", &Add, f32, [f32, f32], ["a", "b"], "a + b", flags: ApiDescription.PureFlag));
         api.AddFunction(new ScriptFunction("log", &Log, default, [f32], ["x"]));
+        var text = types.Of<ReflectStr>();
+        api.AddFunction(new ScriptFunction("measure", &Measure, f32, [text], ["text"]));
         entityClass = api.AddClass("Entity", types.Record<Body>(), methods: new ScriptFunction("heal", &Heal, f32, [f32], ["amount"], defaults: [BitConverter.GetBytes(5f)]));
         uint hit = api.AddEvent("hit", f32);
         api.AddEvent("moved", vec2);
         uint update = api.AddHook("update", default, [f32], ["dt"]);
         uint score = api.AddHook("score", i32);
-        uint ready = api.AddHook("ready"), touch = api.AddHook("touch"), move = api.AddHook("move"), boom = api.AddHook("boom");
+        uint ready = api.AddHook("ready"), touch = api.AddHook("touch"), move = api.AddHook("move"), boom = api.AddHook("boom"), greet = api.AddHook("greet");
 
         // Its description, as the editor and the compiler read it.
         var desc = ApiDescription.Parse(api.Describe());
@@ -221,6 +247,9 @@ static unsafe class Program
         Check(catalog.Pins(upd, upd.Nodes[0]).Any(p => p.Name == "dt" && p.Type == "float" && p.Output), "the start gives the hook's parameters");
         Check(catalog.Pins(upd, upd.Node(3)!) is var addPins && !addPins.Any(p => p.Exec), "a pure call has no run pins");
         Check(catalog.Entries(upd).Any(e => e.Kind == "call" && e.Member == "Entity.heal" && e.Category == "Entity"), "the palette lists the methods");
+        var healNode = read.Function("touch")!.Nodes.First(n => n.Member == "Entity.heal");
+        Check(catalog.DescribedDefault(healNode, "amount")?.GetValue<double>() == 5 && catalog.DescribedDefault(healNode, "self") == null,
+              "what an unset input is given, for the editor to show");
 
         var compiled = GraphCompiler.Compile(read, desc);
         Check(compiled.Image != null, "compiled: " + string.Join("; ", compiled.Problems));
@@ -257,6 +286,10 @@ static unsafe class Program
         var pos = *(Vec2*)on.Variable("pos")!.Value.Address;
         Check(pos.X == 3 && pos.Y == 4, "pos moved");
 
+        logged.Clear();
+        Check(host.CallHook(mover, greet, (void*)on.Pointer) == ScriptingStatus.Ok && measured.SequenceEqual(["héllo", ""]) && logged.SequenceEqual([6f, 0f]),
+              $"text given to a call: {string.Join(",", measured)} {string.Join(",", logged)}");
+
         Check(host.CallHook(mover, boom, (void*)on.Pointer) == ScriptingStatus.Raised, "a division by zero raises");
         var ds = host.Diagnostics(mover);
         Check(ds.Length == 1 && ds[0].Line == divide && ds[0].Code == (int)GraphError.Divide && Int("count") == 100, $"at its node: {ds.FirstOrDefault()}");
@@ -284,6 +317,11 @@ static unsafe class Program
         var problems = GraphCompiler.Compile(bad, desc).Problems;
         Check(problems.Count == 2 && problems.Any(p => p.Function == "update" && p.Node == nope.Id && p.Message.Contains("nope")) &&
               problems.Any(p => p.Function == "nohook"), "problems: " + string.Join("; ", problems));
+
+        // A variable can't keep text, which points into the code it came from.
+        var wordy = Mover(1, out _);
+        wordy.Variables.Add(new() { Name = "name", Type = desc.Types.Values.First(t => t.Kind == TypeKind.String).Name });
+        Check(GraphCompiler.Compile(wordy, desc).Problems.Any(p => p.Message.Contains("holds text")), "a text variable is refused");
 
         // The C# opcodes are the C core's.
         for (var op = Op.Nop; op < Op.Count; op++)

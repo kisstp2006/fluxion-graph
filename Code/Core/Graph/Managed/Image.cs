@@ -16,6 +16,7 @@ public enum Op : uint
     NotB, AndB, OrB, XorB,
     I32ToI64, I32ToF32, I32ToF64, I64ToI32, I64ToF32, I64ToF64, F32ToI32, F32ToI64, F32ToF64, F64ToI32, F64ToI64, F64ToF32, BToI32, I32ToB,
     VAdd, VSub, VMul, VDiv, VScale, VDot, VNeg, VLen,
+    Text,
     Count,
 }
 

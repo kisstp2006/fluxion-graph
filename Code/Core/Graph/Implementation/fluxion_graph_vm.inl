@@ -194,6 +194,12 @@ dispatch:
     CASE(IN) { copy(AT(1), inst->memory + ip[2], ip[3]); ip += 4; NEXT(); }
     CASE(OUT) { copy(inst->memory + ip[1], AT(2), ip[3]); ip += 4; NEXT(); }
     CASE(SELF) { st_u64(AT(1), inst->self); ip += 2; NEXT(); }
+    CASE(TEXT) {
+        fx_reflect_str text = {u->strings + ip[2], ip[3]};
+        memcpy(AT(1), &text, sizeof text);
+        ip += 4;
+        NEXT();
+    }
 
 /* A jump back counts against the budget: a loop that never ends raises. */
 #define JUMP(to)                                                                          \

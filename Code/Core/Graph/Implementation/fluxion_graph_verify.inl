@@ -122,6 +122,9 @@ static bool check_code(checker *c) {
                 break;
             case FX_GRAPH_OP_VNEG: ok = a[2] >= 2 && a[2] <= 4 && fits(a[0], 4 * a[2], 4, fs) && fits(a[1], 4 * a[2], 4, fs); break;
             case FX_GRAPH_OP_VLEN: ok = a[2] >= 2 && a[2] <= 4 && fits(a[0], 4, 4, fs) && fits(a[1], 4 * a[2], 4, fs); break;
+            case FX_GRAPH_OP_TEXT:
+                ok = fits(a[0], sizeof(fx_reflect_str), _Alignof(fx_reflect_str), fs) && (uint64_t)a[1] + a[2] <= c->u->h->strings.count;
+                break;
             default:
                 if (!scalar_shape(op, &d, &s)) { ok = false; break; }
                 ok = fits(a[0], d, d, fs);

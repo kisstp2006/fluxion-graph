@@ -276,10 +276,15 @@ public sealed class Catalog(ApiDescription api, GraphFile file)
     }
 
     /// <summary>What an input no link feeds starts as in the editor: a number, a bool, or an array of a record's.</summary>
+    /// <summary>What an engine call's input left unset is given, as the API describes it, or null.</summary>
+    public JsonNode? DescribedDefault(Node n, string pin) =>
+        n.Kind == "call" && Api.Function(n.Member) is { } fn ? fn.Params.Find(p => p.Name == pin).Default : null;
+
     public static JsonNode? DefaultValue(TypeInfo? t) => t?.Kind switch
     {
         TypeKind.Bool => JsonValue.Create(false),
         TypeKind.Int or TypeKind.Float => JsonValue.Create(0),
+        TypeKind.String => JsonValue.Create(""),
         TypeKind.Record => new JsonArray([.. t.Fields.Select(_ => (JsonNode?)JsonValue.Create(0))]),
         _ => null,
     };
