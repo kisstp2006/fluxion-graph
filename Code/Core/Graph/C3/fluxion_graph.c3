@@ -22,7 +22,7 @@
 module fluxion::core::graph;
 import fluxion::core::scripting, fluxion::foundation::reflect;
 
-const uint ABI_VERSION = 1;
+const uint ABI_VERSION = 2;
 const uint MAGIC = 0x42475846;
 const uint FORMAT = 1;
 const uint NONE = 0xFFFF_FFFF;
@@ -78,6 +78,8 @@ extern fn void fx_graph_instance_destroy(Instance instance);
 extern fn ulong fx_graph_instance_module(Instance instance);
 extern fn void* fx_graph_instance_memory(Instance instance);
 extern fn bool fx_graph_instance_variable(Instance instance, char* name, usz len, Value* out);
+extern fn CInt fx_graph_instance_set(Instance instance, char* name, usz len, void* value);
+extern fn bool fx_graph_instance_at_initial(Instance instance, char* name, usz len);
 extern fn Header* fx_graph_module_image(Runtime runtime, ulong mod);
 extern fn uint fx_graph_node_at(Header* image, uint function, uint pc);
 
@@ -126,12 +128,26 @@ fn void Instance.free(self) => fx_graph_instance_destroy(self);
 fn ulong Instance.owner(self) => fx_graph_instance_module(self);
 fn void* Instance.memory(self) => fx_graph_instance_memory(self);
 
+<*
+ A variable by name. Its text is read through it, and written only by set.
+*>
 fn Value? Instance.variable(self, String name)
 {
 	Value v;
 	if (!fx_graph_instance_variable(self, name.ptr, name.len, &v)) return scripting::NOT_FOUND~;
 	return v;
 }
+
+<*
+ A variable given the value at value, laid out as its type is: its text
+ copied as the instance's own.
+*>
+fn void? Instance.set(self, String name, void* value) => check(fx_graph_instance_set(self, name.ptr, name.len, value));
+
+<*
+ Whether a variable holds its initial value, its text by what it says.
+*>
+fn bool Instance.at_initial(self, String name) => fx_graph_instance_at_initial(self, name.ptr, name.len);
 
 <*
  The node an instruction came from, NONE if none.

@@ -43,6 +43,18 @@ static bool grow(void **items, uint32_t *capacity, uint32_t count, size_t size) 
     return true;
 }
 
+/* Room for count items. */
+static bool reserve(void **items, uint32_t *capacity, uint32_t count, size_t size) {
+    if (count <= *capacity) return true;
+    uint32_t next = *capacity ? *capacity : 8;
+    while (next < count) next *= 2;
+    void *p = realloc(*items, (size_t)next * size);
+    if (!p) return false;
+    *items = p;
+    *capacity = next;
+    return true;
+}
+
 static bool same(const char *a, size_t alen, const char *b, size_t blen) { return alen == blen && memcmp(a, b, alen) == 0; }
 
 /* ------------------------------------------------------------------ the runtime's state */
@@ -59,7 +71,14 @@ typedef struct entry {
 typedef struct callee {
     fx_reflect_invoke_fn invoke;
     void *context;
+    /* Its result's text, in the unit's texts. */
+    uint32_t text_first, text_count;
 } callee;
+
+/* Some of the unit's texts. */
+typedef struct text_span {
+    uint32_t first, count;
+} text_span;
 
 struct unit {
     fx_graph_runtime *rt;
@@ -79,6 +98,11 @@ struct unit {
     uint32_t *events;
     entry *entries;
     const fx_reflect_type **var_types;
+    /* Where text is: in a call's result, a function's frame from its
+     * parameters, the instance from its variables, each variable's in order. */
+    uint32_t *texts;
+    uint32_t text_count, text_capacity;
+    text_span *fn_texts, *var_texts;
     char *path;
     size_t path_len;
 };
@@ -100,12 +124,17 @@ struct fx_graph_instance {
     fx_graph_instance *prev, *next;
 };
 
-/* A call that waits: its frames, copied off the stack. */
+typedef struct text_chunk text_chunk;
+
+/* A call that waits: its frames, copied off the stack, and the text they
+ * may point at. */
 struct fiber {
     unit *u;
     fx_graph_instance *inst;
     uint8_t *frames;
     uint32_t size, capacity, frame, pc;
+    text_chunk **texts;
+    uint32_t text_count, text_capacity;
     double wake;
     fiber *next;
 };
@@ -138,12 +167,101 @@ typedef struct frame_head {
     uint32_t ret_pc, ret_result, caller;
 } frame_head;
 
+/* Text copied for the calls running on a thread, one after another. A
+ * chunk goes when neither the thread nor a waiting call holds it. */
+struct text_chunk {
+    uint32_t holders, capacity;
+    char bytes[];
+};
+
+#define FIRST_TEXT_CHUNK 4096u
+
 typedef struct vm_stack {
     uint8_t *base;
     size_t top;
+    /* The chunk text is copied into, and how much of it is taken. */
+    text_chunk *fill;
+    uint32_t used;
+    /* Chunks filled before it, and the ones resumed calls brought back:
+     * held until the next outermost call starts. */
+    text_chunk **held;
+    uint32_t held_count, held_capacity;
+    /* The biggest let go of, for the next fill. */
+    text_chunk *spare;
 } vm_stack;
 
 static _Thread_local vm_stack stack;
+
+static void release_chunk(text_chunk *c) {
+    if (--c->holders) return;
+    if (!stack.spare || stack.spare->capacity < c->capacity) {
+        free(stack.spare);
+        stack.spare = c;
+    } else {
+        free(c);
+    }
+}
+
+/* An outermost call starts: the text of the calls before goes. */
+static FX_NOINLINE void forget_text(vm_stack *st) {
+    for (uint32_t i = 0; i < st->held_count; i++) release_chunk(st->held[i]);
+    st->held_count = 0;
+    if (st->fill && st->fill->holders > 1) release_chunk(st->fill), st->fill = NULL;
+    st->used = 0;
+}
+
+/* A chunk to fill with at least len bytes free, the one filled held. */
+static FX_NOINLINE bool next_chunk(vm_stack *st, size_t len) {
+    if (len > UINT32_MAX / 4) return false;
+    uint32_t want = st->fill && st->fill->capacity > FIRST_TEXT_CHUNK / 2 ? st->fill->capacity * 2 : FIRST_TEXT_CHUNK;
+    if (want < len) want = (uint32_t)len;
+    if (st->fill && !grow((void **)&st->held, &st->held_capacity, st->held_count, sizeof *st->held)) return false;
+    text_chunk *c = st->spare;
+    if (c && c->capacity >= len) {
+        st->spare = NULL;
+    } else if ((c = malloc(sizeof *c + want))) {
+        c->capacity = want;
+    } else {
+        return false;
+    }
+    c->holders = 1;
+    if (st->fill) st->held[st->held_count++] = st->fill;
+    st->fill = c;
+    st->used = 0;
+    return true;
+}
+
+/* Each text at at + places[i] - from copied for the calls running; false
+ * when there is no memory for it. */
+static FX_NOINLINE bool keep_texts(vm_stack *st, uint8_t *at, const uint32_t *places, uint32_t count, uint32_t from) {
+    for (uint32_t i = 0; i < count; i++) {
+        uint8_t *p = at + places[i] - from;
+        fx_reflect_str s;
+        memcpy(&s, p, sizeof s);
+        if (!s.len) continue;
+        if (FX_UNLIKELY(!st->fill || st->fill->capacity - st->used < s.len) && !next_chunk(st, s.len)) return false;
+        char *kept = st->fill->bytes + st->used;
+        memcpy(kept, s.ptr, s.len);
+        st->used += (uint32_t)s.len;
+        s.ptr = kept;
+        memcpy(p, &s, sizeof s);
+    }
+    return true;
+}
+
+/* A variable's text: bytes of its own, none for empty text; empty when
+ * there is no memory for it. */
+static bool own_text(fx_reflect_str *s) {
+    char *p = s->len ? malloc(s->len) : NULL;
+    if (p) memcpy(p, s->ptr, s->len);
+    bool ok = p || !s->len;
+    *s = p ? (fx_reflect_str){p, s->len} : (fx_reflect_str){"", 0};
+    return ok;
+}
+
+static void free_text(fx_reflect_str s) {
+    if (s.len) free((void *)s.ptr);
+}
 
 uint32_t fx_graph_node_at(const fx_graph_header *image, uint32_t function, uint32_t pc) {
     if (!image) return FX_GRAPH_NONE;
@@ -199,6 +317,7 @@ static vm_stack *thread_stack(void) {
 
 static fx_scripting_status suspend(unit *u, fx_graph_instance *inst, const uint8_t *base, uint32_t fo, uint32_t pc, uint32_t size,
                                    float seconds);
+static FX_NOINLINE bool assign_variable(const unit *u, uint32_t i, uint8_t *memory, const uint8_t *value);
 
 #include "fluxion_graph_vm.inl"
 
@@ -217,12 +336,19 @@ static FX_ALWAYS_INLINE fx_scripting_status run(unit *u, fx_graph_instance *inst
         raise_at_node(u, function, 0, FX_GRAPH_ERROR_STACK, "the graph stack is full");
         return FX_SCRIPTING_RAISED;
     }
+    if (FX_UNLIKELY(!before && (st->used | st->held_count))) forget_text(st);
     uint8_t *base = st->base + rb;
     *(frame_head *)base = (frame_head){function, FX_GRAPH_NONE, FX_GRAPH_NONE, FX_GRAPH_NONE};
     uint8_t *f = base + sizeof(frame_head);
     copy(f, u->consts + fn->constants, fn->constants_size);
     const fx_graph_slot *params = u->slots + fn->params;
     for (uint32_t i = 0; i < fn->param_count; i++) copy(f + params[i].offset, args[i], params[i].size);
+    /* Text the caller gave, which may not outlast a wait, kept. */
+    const text_span t = u->fn_texts[function];
+    if (FX_UNLIKELY(t.count) && !keep_texts(st, f, u->texts + t.first, t.count, 0)) {
+        raise_at_node(u, function, 0, FX_GRAPH_ERROR_OUT_OF_MEMORY, "no memory for the text a call is given");
+        return FX_SCRIPTING_RAISED;
+    }
     fx_scripting_status s = execute(st, u, inst, base, 0, 0, result);
     st->top = before;
     return s;
@@ -241,11 +367,17 @@ static fx_scripting_status suspend(unit *u, fx_graph_instance *inst, const uint8
         w->capacity = (size + 255) & ~255u;
         if (!(w->frames = aalloc(w->capacity))) w->capacity = 0;
     }
-    if (!w || !w->frames || !grow((void **)&rt->fibers, &rt->fiber_capacity, rt->fiber_count, sizeof *rt->fibers)) {
-        if (w) afree(w->frames), free(w);
+    vm_stack *st = &stack;
+    uint32_t held = st->held_count + (st->fill != NULL);
+    if (!w || !w->frames || (held && !reserve((void **)&w->texts, &w->text_capacity, held, sizeof *w->texts)) ||
+        !grow((void **)&rt->fibers, &rt->fiber_capacity, rt->fiber_count, sizeof *rt->fibers)) {
+        if (w) afree(w->frames), free(w->texts), free(w);
         raise_at_node(u, ((const frame_head *)(base + fo))->function, pc, FX_GRAPH_ERROR_OUT_OF_MEMORY, "no memory to wait");
         return FX_SCRIPTING_RAISED;
     }
+    for (uint32_t i = 0; i < st->held_count; i++) st->held[i]->holders++, w->texts[i] = st->held[i];
+    if (st->fill) st->fill->holders++, w->texts[st->held_count] = st->fill;
+    w->text_count = held;
     memcpy(w->frames, base, size);
     w->u = u;
     w->inst = inst;
@@ -257,8 +389,10 @@ static fx_scripting_status suspend(unit *u, fx_graph_instance *inst, const uint8
     return FX_SCRIPTING_OK;
 }
 
-/* Kept for the next wait. */
+/* Kept for the next wait, its text let go of. */
 static void drop_fiber(fx_graph_runtime *rt, fiber *w) {
+    for (uint32_t i = 0; i < w->text_count; i++) release_chunk(w->texts[i]);
+    w->text_count = 0;
     w->next = rt->spare;
     rt->spare = w;
 }
@@ -307,10 +441,20 @@ size_t fx_graph_tick(fx_graph_runtime *rt, double seconds) {
         fiber *w = rt->due[i];
         fx_graph_instance *inst = w->inst;
         if (inst && inst->u == w->u && rb + w->size <= STACK_SIZE) {
-            uint8_t *base = st->base + rb;
-            memcpy(base, w->frames, w->size);
-            if (execute(st, w->u, inst, base, w->frame, w->pc, NULL) == FX_SCRIPTING_RAISED) report_raise(rt, inst->module);
-            st->top = before;
+            if (!before && (st->used | st->held_count)) forget_text(st);
+            /* Its text the thread's now, which a wait again holds as well. */
+            if (!w->text_count || reserve((void **)&st->held, &st->held_capacity, st->held_count + w->text_count, sizeof *st->held)) {
+                for (uint32_t k = 0; k < w->text_count; k++) st->held[st->held_count++] = w->texts[k];
+                w->text_count = 0;
+                uint8_t *base = st->base + rb;
+                memcpy(base, w->frames, w->size);
+                if (execute(st, w->u, inst, base, w->frame, w->pc, NULL) == FX_SCRIPTING_RAISED) report_raise(rt, inst->module);
+                st->top = before;
+            } else {
+                raise_at_node(w->u, ((const frame_head *)(w->frames + w->frame))->function, w->pc, FX_GRAPH_ERROR_OUT_OF_MEMORY,
+                              "no memory to go on after a wait");
+                report_raise(rt, inst->module);
+            }
             resumed++;
         }
         rt->due[i] = NULL;
@@ -347,6 +491,35 @@ static bool section_ok(const fx_graph_header *h, fx_graph_section s, size_t item
 
 static bool name_ok(const unit *u, fx_graph_name n) { return (uint64_t)n.offset + n.len <= u->h->strings.count; }
 static const char *text(const unit *u, fx_graph_name n) { return u->strings + n.offset; }
+
+/* Where text is in a value of type t that starts at at, added to the
+ * unit's texts. */
+static bool text_places(checker *c, const fx_reflect_type *t, uint32_t at) {
+    unit *u = c->u;
+    switch (fx_reflect_type_kind(t)) {
+    case FX_REFLECT_STRING:
+        if (fx_reflect_type_size(t) != sizeof(fx_reflect_str)) return fail(c, "a string not held as text");
+        if (!grow((void **)&u->texts, &u->text_capacity, u->text_count, sizeof *u->texts)) return fail(c, "out of memory");
+        u->texts[u->text_count++] = at;
+        return true;
+    case FX_REFLECT_RECORD:
+        for (size_t i = 0, n = fx_reflect_type_field_count(t); i < n; i++) {
+            const fx_reflect_field *f = fx_reflect_type_field_at(t, i);
+            if (!f->get && !f->bit_size && !text_places(c, f->type, at + (uint32_t)f->offset)) return false;
+        }
+        return true;
+    case FX_REFLECT_ARRAY: {
+        const fx_reflect_type *item = fx_reflect_type_child(t);
+        uint32_t before = u->text_count, size = (uint32_t)fx_reflect_type_size(item);
+        if (!text_places(c, item, at)) return false;
+        for (size_t i = 1, n = fx_reflect_type_count(t); u->text_count != before && i < n; i++)
+            if (!text_places(c, item, at + (uint32_t)i * size)) return false;
+        return true;
+    }
+    default:
+        return true;
+    }
+}
 
 /* "a,b:r" from a FUNCTION type's parameters and result, as an import's or a
  * function's signature says them; false if it does not fit. */
@@ -418,7 +591,9 @@ static bool resolve_imports(checker *c) {
             c->import_params[i] = n;
             for (uint32_t k = 0; k < n; k++) types[k] = fx_reflect_type_param_at(f->method.type, k)->type;
             types[MAX_ARGS] = fx_reflect_type_result(f->method.type);
-            u->calls[i] = (callee){f->method.invoke, f->method.context};
+            uint32_t first = u->text_count;
+            if (types[MAX_ARGS] && !text_places(c, types[MAX_ARGS], 0)) return false;
+            u->calls[i] = (callee){f->method.invoke, f->method.context, first, u->text_count - first};
         } else if (im->kind == FX_GRAPH_IMPORT_EVENT) {
             uint32_t id = fx_scripting_api_event(c->api, name, im->name.len);
             if (id == FX_SCRIPTING_NONE) return fail(c, "it uses an event the engine does not have");
@@ -437,6 +612,7 @@ static bool resolve_imports(checker *c) {
 static bool check_functions(checker *c) {
     unit *u = c->u;
     const fx_graph_header *h = u->h;
+    if (!(u->fn_texts = calloc(h->functions.count ? h->functions.count : 1, sizeof *u->fn_texts))) return fail(c, "out of memory");
     for (uint32_t i = 0; i < h->functions.count; i++) {
         const fx_graph_function *fn = &u->fns[i];
         c->function = i;
@@ -455,6 +631,10 @@ static bool check_functions(checker *c) {
             if (s->size != fx_reflect_type_size(params[k]) || s->offset > fn->frame_size || s->size > fn->frame_size - s->offset)
                 return fail(c, "a parameter's slot does not fit its type or its frame");
         }
+        u->fn_texts[i].first = u->text_count;
+        for (uint32_t k = 0; k < count; k++)
+            if (!text_places(c, params[k], u->slots[fn->params + k].offset)) return false;
+        u->fn_texts[i].count = u->text_count - u->fn_texts[i].first;
         if (fn->result_size != (result ? fx_reflect_type_size(result) : 0)) return fail(c, "a function's result size is not its type's");
         if (fn->flags & FX_GRAPH_FUNCTION_HANDLER) {
             if (fn->event >= h->imports.count || u->imports[fn->event].kind != FX_GRAPH_IMPORT_EVENT)
@@ -467,15 +647,14 @@ static bool check_functions(checker *c) {
     return true;
 }
 
-#include "fluxion_graph_verify.inl"
-
 static bool check_variables(checker *c) {
     unit *u = c->u;
     const fx_graph_header *h = u->h;
     if (h->instance_align == 0 || h->instance_align > 16 || (h->instance_align & (h->instance_align - 1)))
         return fail(c, "an instance alignment that is no power of two up to 16");
     u->var_types = calloc(h->variables.count ? h->variables.count : 1, sizeof *u->var_types);
-    if (!u->var_types) return fail(c, "out of memory");
+    u->var_texts = calloc(h->variables.count ? h->variables.count : 1, sizeof *u->var_texts);
+    if (!u->var_types || !u->var_texts) return fail(c, "out of memory");
     for (uint32_t i = 0; i < h->variables.count; i++) {
         const fx_graph_variable *v = &u->vars[i];
         if (!name_ok(u, v->name) || !name_ok(u, v->type)) return fail(c, "a variable's name is out of bounds");
@@ -488,9 +667,45 @@ static bool check_variables(checker *c) {
         if (v->initial != FX_GRAPH_NONE && (uint64_t)v->initial + v->size > h->constants.count)
             return fail(c, "a variable's initial value is out of bounds");
         u->var_types[i] = t;
+        for (uint32_t k = 0; k < i; k++) {
+            const fx_graph_variable *w = &u->vars[k];
+            if (v->size && w->size && v->offset < w->offset + w->size && w->offset < v->offset + v->size)
+                return fail(c, "two variables in the same place");
+        }
+        /* Its text in order, each named in the strings by its initial value. */
+        text_span *s = &u->var_texts[i];
+        s->first = u->text_count;
+        if (!text_places(c, t, v->offset)) return false;
+        s->count = u->text_count - s->first;
+        uint32_t *places = u->texts + s->first;
+        for (uint32_t k = 1; k < s->count; k++)
+            for (uint32_t j = k; j && places[j - 1] > places[j]; j--) {
+                uint32_t p = places[j];
+                places[j] = places[j - 1], places[j - 1] = p;
+            }
+        for (uint32_t k = 0; k < s->count; k++) {
+            if (k && places[k] - places[k - 1] < sizeof(fx_reflect_str)) return fail(c, "two texts in the same place");
+            fx_graph_name n;
+            if (v->initial == FX_GRAPH_NONE) continue;
+            memcpy(&n, u->consts + v->initial + (places[k] - v->offset), sizeof n);
+            if (!name_ok(u, n)) return fail(c, "a variable's initial text is out of bounds");
+        }
     }
     return true;
 }
+
+/* Whether bytes offset .. offset + size of the instance reach a variable's
+ * text, which only IN_TEXT and OUT_TEXT may. */
+static bool touches_text(const unit *u, uint32_t offset, uint32_t size) {
+    for (uint32_t i = 0; i < u->h->variables.count; i++)
+        for (uint32_t k = 0; k < u->var_texts[i].count; k++) {
+            uint32_t p = u->texts[u->var_texts[i].first + k];
+            if (p < offset + size && offset < p + sizeof(fx_reflect_str)) return true;
+        }
+    return false;
+}
+
+#include "fluxion_graph_verify.inl"
 
 static void free_unit(unit *u) {
     if (!u) return;
@@ -499,6 +714,9 @@ static void free_unit(unit *u) {
     free(u->events);
     free(u->entries);
     free(u->var_types);
+    free(u->texts);
+    free(u->fn_texts);
+    free(u->var_texts);
     free(u->path);
     free(u);
 }
@@ -562,6 +780,16 @@ static bool rt_load(void *context, fx_scripting_host *host, fx_scripting_module 
     return true;
 }
 
+/* The variables' text, of an instance of u. */
+static void free_variables(const unit *u, uint8_t *memory) {
+    for (uint32_t i = 0; i < u->h->variables.count; i++)
+        for (uint32_t k = 0; k < u->var_texts[i].count; k++) {
+            fx_reflect_str s;
+            memcpy(&s, memory + u->texts[u->var_texts[i].first + k], sizeof s);
+            free_text(s);
+        }
+}
+
 static void unsubscribe_all(fx_graph_instance *inst) {
     if (inst->rt->events)
         for (uint32_t i = 0; i < inst->sub_count; i++) fx_scripting_unsubscribe(inst->rt->events, inst->subs[i]);
@@ -592,6 +820,7 @@ static void rt_unload(void *context, void *unit_) {
     for (fx_graph_instance *inst = rt->instances; inst; inst = inst->next)
         if (inst->u == u) {
             unsubscribe_all(inst);
+            free_variables(u, inst->memory);
             afree(inst->memory);
             inst->memory = NULL;
             inst->u = NULL;
@@ -617,25 +846,62 @@ static bool rt_find(void *context, void *unit_, fx_reflect_str name, const fx_re
 
 /* An instance's variables laid out for u: each at its initial value, or
  * what old held under the same name and type: the same type the registry
- * gave, so one a reload laid out otherwise starts at its initial value. */
-static uint8_t *variables_for(const unit *u, const unit *old, const uint8_t *old_memory) {
+ * gave, so one a reload laid out otherwise starts at its initial value. A
+ * variable moved takes its text along, which old_memory no longer holds. */
+static uint8_t *variables_for(const unit *u, const unit *old, uint8_t *old_memory) {
     const fx_graph_header *h = u->h;
     uint8_t *m = aalloc(h->instance_size ? h->instance_size : 1);
     if (!m) return NULL;
     memset(m, 0, h->instance_size);
     for (uint32_t i = 0; i < h->variables.count; i++) {
         const fx_graph_variable *v = &u->vars[i];
-        if (v->initial != FX_GRAPH_NONE) memcpy(m + v->offset, u->consts + v->initial, v->size);
-        if (!old) continue;
-        for (uint32_t k = 0; k < old->h->variables.count; k++) {
-            const fx_graph_variable *w = &old->vars[k];
-            if (u->var_types[i] == old->var_types[k] && same(text(u, v->name), v->name.len, text(old, w->name), w->name.len)) {
-                memcpy(m + v->offset, old_memory + w->offset, v->size);
-                break;
-            }
+        const text_span t = u->var_texts[i];
+        uint32_t k = 0;
+        while (old && k < old->h->variables.count &&
+               !(u->var_types[i] == old->var_types[k] && same(text(u, v->name), v->name.len, text(old, old->vars[k].name), old->vars[k].name.len)))
+            k++;
+        if (old && k < old->h->variables.count) {
+            memcpy(m + v->offset, old_memory + old->vars[k].offset, v->size);
+            const text_span moved = old->var_texts[k];
+            for (uint32_t j = 0; j < moved.count; j++) memset(old_memory + old->texts[moved.first + j], 0, sizeof(fx_reflect_str));
+            continue;
+        }
+        if (v->initial == FX_GRAPH_NONE) continue;
+        memcpy(m + v->offset, u->consts + v->initial, v->size);
+        for (uint32_t j = 0; j < t.count; j++) {
+            uint8_t *p = m + u->texts[t.first + j];
+            fx_graph_name n;
+            memcpy(&n, p, sizeof n);
+            fx_reflect_str s = {text(u, n), n.len};
+            own_text(&s); /* no memory: empty */
+            memcpy(p, &s, sizeof s);
         }
     }
     return m;
+}
+
+/* Variable i of u given the value at value, which may be where it is: its
+ * text copied as the instance's own, the text it held before freed; false
+ * when there was no memory for some of it, which is left empty. */
+static FX_NOINLINE bool assign_variable(const unit *u, uint32_t i, uint8_t *memory, const uint8_t *value) {
+    const fx_graph_variable *v = &u->vars[i];
+    const text_span t = u->var_texts[i];
+    uint8_t *at = memory + v->offset;
+    uint32_t from = 0;
+    bool ok = true;
+    for (uint32_t k = 0; k < t.count; k++) {
+        uint32_t p = u->texts[t.first + k] - v->offset;
+        memmove(at + from, value + from, p - from);
+        fx_reflect_str was, now;
+        memcpy(&was, at + p, sizeof was);
+        memcpy(&now, value + p, sizeof now);
+        ok &= own_text(&now);
+        memcpy(at + p, &now, sizeof now);
+        free_text(was);
+        from = p + (uint32_t)sizeof now;
+    }
+    memmove(at + from, value + from, v->size - from);
+    return ok;
 }
 
 static void rt_migrate(void *context, void *old_unit, void *new_unit) {
@@ -646,6 +912,7 @@ static void rt_migrate(void *context, void *old_unit, void *new_unit) {
         if (inst->u != old) continue;
         uint8_t *m = variables_for(u, old, inst->memory);
         if (!m) continue; /* out of memory: activate gives it fresh variables */
+        free_variables(old, inst->memory);
         afree(inst->memory);
         inst->memory = m;
         inst->u = u;
@@ -680,6 +947,7 @@ static void rt_activate(void *context, fx_scripting_host *host, fx_scripting_mod
         if (inst->u != u) {
             uint8_t *m = variables_for(u, NULL, NULL);
             if (!m) continue;
+            if (inst->u) free_variables(inst->u, inst->memory);
             afree(inst->memory);
             inst->memory = m;
             inst->u = u;
@@ -734,6 +1002,7 @@ void fx_graph_runtime_destroy(fx_graph_runtime *rt) {
     for (fiber *w = rt->spare, *next; w; w = next) {
         next = w->next;
         afree(w->frames);
+        free(w->texts);
         free(w);
     }
     free(rt->fibers);
@@ -786,6 +1055,7 @@ void fx_graph_instance_destroy(fx_graph_instance *inst) {
     if (inst->prev) inst->prev->next = inst->next;
     else rt->instances = inst->next;
     if (inst->next) inst->next->prev = inst->prev;
+    if (inst->u) free_variables(inst->u, inst->memory);
     afree(inst->memory);
     free(inst);
 }
@@ -793,16 +1063,56 @@ void fx_graph_instance_destroy(fx_graph_instance *inst) {
 fx_scripting_module fx_graph_instance_module(const fx_graph_instance *inst) { return inst->module; }
 void *fx_graph_instance_memory(const fx_graph_instance *inst) { return inst->memory; }
 
-bool fx_graph_instance_variable(const fx_graph_instance *inst, const char *name, size_t len, fx_reflect_value *out) {
+/* A variable of the instance's by name; FX_GRAPH_NONE if there is none. */
+static uint32_t variable_named(const fx_graph_instance *inst, const char *name, size_t len) {
     const unit *u = inst->u;
-    if (!u) return false;
-    for (uint32_t i = 0; i < u->h->variables.count; i++) {
-        const fx_graph_variable *v = &u->vars[i];
-        if (!same(text(u, v->name), v->name.len, name, len)) continue;
-        *out = fx_reflect_value_of(u->var_types[i], inst->memory + v->offset);
-        return true;
+    for (uint32_t i = 0; u && i < u->h->variables.count; i++)
+        if (same(text(u, u->vars[i].name), u->vars[i].name.len, name, len)) return i;
+    return FX_GRAPH_NONE;
+}
+
+bool fx_graph_instance_variable(const fx_graph_instance *inst, const char *name, size_t len, fx_reflect_value *out) {
+    uint32_t i = variable_named(inst, name, len);
+    if (i == FX_GRAPH_NONE) return false;
+    *out = fx_reflect_value_of(inst->u->var_types[i], inst->memory + inst->u->vars[i].offset);
+    return true;
+}
+
+fx_scripting_status fx_graph_instance_set(fx_graph_instance *inst, const char *name, size_t len, const void *value) {
+    uint32_t i = variable_named(inst, name, len);
+    if (i == FX_GRAPH_NONE) return FX_SCRIPTING_NOT_FOUND;
+    if (!value) return FX_SCRIPTING_INVALID_ARGUMENT;
+    return assign_variable(inst->u, i, inst->memory, value) ? FX_SCRIPTING_OK : FX_SCRIPTING_OUT_OF_MEMORY;
+}
+
+/* n bytes the same as at, or all zero when at is NULL. */
+static bool bytes_are(const uint8_t *bytes, const uint8_t *at, size_t n) {
+    if (at) return memcmp(bytes, at, n) == 0;
+    for (size_t i = 0; i < n; i++)
+        if (bytes[i]) return false;
+    return true;
+}
+
+bool fx_graph_instance_at_initial(const fx_graph_instance *inst, const char *name, size_t len) {
+    uint32_t i = variable_named(inst, name, len);
+    if (i == FX_GRAPH_NONE) return false;
+    const unit *u = inst->u;
+    const fx_graph_variable *v = &u->vars[i];
+    const text_span t = u->var_texts[i];
+    const uint8_t *at = inst->memory + v->offset, *initial = v->initial == FX_GRAPH_NONE ? NULL : u->consts + v->initial;
+    uint32_t from = 0;
+    for (uint32_t k = 0; k < t.count; k++) {
+        uint32_t p = u->texts[t.first + k] - v->offset;
+        fx_reflect_str s;
+        fx_graph_name n = {0, 0};
+        memcpy(&s, at + p, sizeof s);
+        if (initial) memcpy(&n, initial + p, sizeof n);
+        if (!bytes_are(at + from, initial ? initial + from : NULL, p - from) || s.len != n.len ||
+            (s.len && memcmp(s.ptr, text(u, n), s.len) != 0))
+            return false;
+        from = p + (uint32_t)sizeof s;
     }
-    return false;
+    return bytes_are(at + from, initial ? initial + from : NULL, v->size - from);
 }
 
 static const char *const op_names[] = {

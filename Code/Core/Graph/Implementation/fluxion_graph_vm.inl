@@ -200,6 +200,19 @@ dispatch:
         ip += 4;
         NEXT();
     }
+    CASE(IN_TEXT) {
+        const fx_graph_variable *v = &u->vars[ip[2]];
+        const text_span t = u->var_texts[ip[2]];
+        copy(AT(1), inst->memory + v->offset, v->size);
+        if (FX_UNLIKELY(!keep_texts(st, AT(1), u->texts + t.first, t.count, v->offset))) goto no_text;
+        ip += 3;
+        NEXT();
+    }
+    CASE(OUT_TEXT) {
+        if (FX_UNLIKELY(!assign_variable(u, ip[1], inst->memory, AT(2)))) goto no_text;
+        ip += 3;
+        NEXT();
+    }
 
 /* A jump back counts against the budget: a loop that never ends raises. */
 #define JUMP(to)                                                                          \
@@ -226,6 +239,8 @@ dispatch:
             locate_raise(u, fi, (uint32_t)(ip - code));
             goto raised;
         }
+        /* Text the engine gives lasts until its next text: kept for the calls running. */
+        if (FX_UNLIKELY(c->text_count) && !keep_texts(st, AT(2), u->texts + c->text_first, c->text_count, 0)) goto no_text;
         ip += 4 + n;
         NEXT();
     }
@@ -292,6 +307,8 @@ dispatch:
 #if !THREADED
     }
 #endif
+no_text:
+    raise_at_node(u, fi, (uint32_t)(ip - code), FX_GRAPH_ERROR_OUT_OF_MEMORY, "no memory for text");
 raised:
     return FX_SCRIPTING_RAISED;
 

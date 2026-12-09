@@ -44,7 +44,7 @@ extern "C" {
 #endif
 
 /* Changes whenever a declaration below does. */
-#define FX_GRAPH_ABI_VERSION 1
+#define FX_GRAPH_ABI_VERSION 2
 FX_GRAPH_API uint32_t fx_graph_abi_version(void);
 
 /* ------------------------------------------------------------------ the image */
@@ -130,6 +130,10 @@ typedef struct fx_graph_slot {
 
 #define FX_GRAPH_VARIABLE_EXPORTED 1u
 
+/* A variable's text - a STRING held as fx_reflect_str, as the API's text
+ * is, the variable's type or anywhere in it - is the instance's own: its
+ * initial value has, in each text's place, the fx_graph_name of the text in
+ * the string section. */
 typedef struct fx_graph_variable {
     fx_graph_name name;
     /* As the reflection registry names it. */
@@ -167,9 +171,21 @@ typedef struct fx_graph_line {
  *   TEXT F dst, N offset, N len   text (fx_reflect_str) of len bytes of the
  *                                 strings section from offset: the image's,
  *                                 so it lasts as long as the code
+ *   IN_TEXT F dst, N variable     the variable, of the variables section,
+ *                                 that holds text: each text read as a copy
+ *                                 for the calls running
+ *   OUT_TEXT N variable, F src    and set: each text copied as the
+ *                                 instance's own, the one before freed
  *
  * An integer wraps; division by zero raises; a float converted to an
  * integer it does not fit is clamped (NaN is 0). A comparison gives B.
+ *
+ * Text a call is given, an engine function gives or IN_TEXT reads is copied
+ * for the calls running on the thread: it lasts until the outermost of them
+ * returns and the next outermost call starts, so a result's text is the
+ * caller's to read until then, and a call that waits takes its text along.
+ * IN and OUT never reach a variable's text. A runtime, and the calls it
+ * runs, are one thread's at a time.
  */
 #define FX_GRAPH_OPS(X) \
     X(NOP, 0) X(MOV4, 2) X(MOV8, 2) X(MOVN, 3) X(IN, 3) X(OUT, 3) X(SELF, 1) \
@@ -185,7 +201,7 @@ typedef struct fx_graph_line {
     X(NOT_B, 2) X(AND_B, 3) X(OR_B, 3) X(XOR_B, 3) \
     X(I32_I64, 2) X(I32_F32, 2) X(I32_F64, 2) X(I64_I32, 2) X(I64_F32, 2) X(I64_F64, 2) \
     X(F32_I32, 2) X(F32_I64, 2) X(F32_F64, 2) X(F64_I32, 2) X(F64_I64, 2) X(F64_F32, 2) X(B_I32, 2) X(I32_B, 2) \
-    X(VADD, 4) X(VSUB, 4) X(VMUL, 4) X(VDIV, 4) X(VSCALE, 4) X(VDOT, 4) X(VNEG, 3) X(VLEN, 3)     X(TEXT, 3)
+    X(VADD, 4) X(VSUB, 4) X(VMUL, 4) X(VDIV, 4) X(VSCALE, 4) X(VDOT, 4) X(VNEG, 3) X(VLEN, 3)     X(TEXT, 3) X(IN_TEXT, 2) X(OUT_TEXT, 2)
 
 typedef enum fx_graph_op {
 #define FX_GRAPH_OP_ENUM(name, operands) FX_GRAPH_OP_##name,
@@ -255,10 +271,17 @@ FX_GRAPH_API fx_scripting_status fx_graph_instance_create(fx_graph_runtime *runt
 /* Its subscriptions and waiting calls go with it. */
 FX_GRAPH_API void fx_graph_instance_destroy(fx_graph_instance *instance);
 FX_GRAPH_API fx_scripting_module fx_graph_instance_module(const fx_graph_instance *instance);
-/* Its variables: as the image lays them out, until the next reload. */
+/* Its variables: as the image lays them out, until the next reload. Their
+ * text is read here, and written only by fx_graph_instance_set. */
 FX_GRAPH_API void *fx_graph_instance_memory(const fx_graph_instance *instance);
 /* A variable by name, as a reflection value; false if there is none. */
 FX_GRAPH_API bool fx_graph_instance_variable(const fx_graph_instance *instance, const char *name, size_t len, fx_reflect_value *out);
+/* A variable by name given the value at value, laid out as its type is: its
+ * text copied as the instance's own, the text it held before freed. */
+FX_GRAPH_API fx_scripting_status fx_graph_instance_set(fx_graph_instance *instance, const char *name, size_t len, const void *value);
+/* Whether a variable holds its initial value: its text by what it says.
+ * False if there is no variable by that name. */
+FX_GRAPH_API bool fx_graph_instance_at_initial(const fx_graph_instance *instance, const char *name, size_t len);
 
 /* The module's image as loaded: its header and sections; NULL if it has no
  * code or is no graph's. */

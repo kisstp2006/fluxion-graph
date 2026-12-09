@@ -3,9 +3,11 @@
 // through the model, written and read back as JSON, compiled, loaded into
 // the VM through the scripting host and run - hooks, a loop, a handler, a
 // call of its own, a wait, a method on its object, vectors, an error at its
-// node, a trace and a reload. Run with `zig build test-managed`.
+// node, a trace and a reload; then text kept in variables, a record's field
+// and a local. Run with `zig build test-managed`.
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json.Nodes;
 using Fluxion.Graph;
 using Fluxion.Graph.Compiler;
@@ -22,6 +24,12 @@ struct Body
 struct Vec2
 {
     public float X, Y;
+}
+
+struct Tag
+{
+    public int Id;
+    public ReflectStr Name;
 }
 
 static unsafe class Program
@@ -53,6 +61,18 @@ static unsafe class Program
     }
 
     static readonly List<string> measured = [];
+
+    /// <summary>"n" and the number, in one room each call writes again, as the engine's text results are.</summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void NameOf(void* context, void** args, void* result)
+    {
+        const int RoomSize = 16;
+        if (room == null) room = (byte*)NativeMemory.Alloc(RoomSize);
+        int length = Encoding.UTF8.GetBytes($"n{*(int*)args[0]}", new Span<byte>(room, RoomSize));
+        *(ReflectStr*)result = new ReflectStr(room, (nuint)length);
+    }
+
+    static byte* room;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static void Heal(void* context, void** args, void* result)
@@ -209,6 +229,57 @@ static unsafe class Program
         return g;
     }
 
+    /// <summary>A graph keeping text: in a variable, a record's field and a local, given to it and waited on. Version 2
+    /// puts a variable before them.</summary>
+    static GraphFile Wordy(int version, string text)
+    {
+        var g = new GraphFile { Name = "wordy" };
+        if (version == 2) g.Variables.Add(new() { Name = "first", Type = "int", Default = 4 });
+        g.Variables.Add(new() { Name = "greeting", Type = text, Default = "hello", Exported = true });
+        g.Variables.Add(new() { Name = "tag", Type = "Tag", Default = new JsonObject { ["Id"] = 7, ["Name"] = "seven" } });
+
+        // pair() -> text: greeting = name(1); return name(2), the first kept though the engine wrote the second where it was.
+        var pa = Hook(g, "pair", out var ps);
+        var first = Node(pa, "call", "name").Set("id", 1);
+        var set = Node(pa, "var.set", "greeting");
+        var second = Node(pa, "call", "name").Set("id", 2);
+        var ret = Node(pa, "return");
+        pa.Link(ps, "then", first, "in");
+        pa.Link(first, "then", set, "in");
+        pa.Link(first, "value", set, "value");
+        pa.Link(set, "then", second, "in");
+        pa.Link(second, "then", ret, "in");
+        pa.Link(second, "value", ret, "value");
+
+        // rename(name): tag = Tag(8, name); measure(word), a local whose text starts as "local".
+        var rn = Hook(g, "rename", out var rs);
+        rn.Locals.Add(new() { Name = "word", Type = text, Default = "local" });
+        var make = Node(rn, "make", type: "Tag").Set("Id", 8);
+        var tagSet = Node(rn, "var.set", "tag");
+        var measure = Node(rn, "call", "measure");
+        rn.Link(rs, "name", make, "Name");
+        rn.Link(make, "value", tagSet, "value");
+        rn.Link(rs, "then", tagSet, "in");
+        rn.Link(tagSet, "then", measure, "in");
+        rn.Link(Node(rn, "local.get", "word"), "value", measure, "text");
+
+        // later(name): wait a second, then greeting = name.
+        var lt = Hook(g, "later", out var ls);
+        var wait = Node(lt, "flow.wait").Set("seconds", 1);
+        var late = Node(lt, "var.set", "greeting");
+        lt.Link(ls, "then", wait, "in");
+        lt.Link(wait, "then", late, "in");
+        lt.Link(ls, "name", late, "value");
+
+        // made(): tag = Tag(2, "made"), a record with text made of constants.
+        var md = Hook(g, "made", out var mds);
+        var made = Node(md, "make", type: "Tag").Set("Id", 2).Set("Name", "made");
+        var madeSet = Node(md, "var.set", "tag");
+        md.Link(made, "value", madeSet, "value");
+        md.Link(mds, "then", madeSet, "in");
+        return g;
+    }
+
     static int Main()
     {
         // The engine's API, from C#.
@@ -228,6 +299,10 @@ static unsafe class Program
         uint update = api.AddHook("update", default, [f32], ["dt"]);
         uint score = api.AddHook("score", i32);
         uint ready = api.AddHook("ready"), touch = api.AddHook("touch"), move = api.AddHook("move"), boom = api.AddHook("boom"), greet = api.AddHook("greet");
+        api.AddFunction(new ScriptFunction("name", &NameOf, text, [i32], ["id"]));
+        api.AddEvent("tagged", types.Record<Tag>("Tag"));
+        uint pair = api.AddHook("pair", text), rename = api.AddHook("rename", default, [text], ["name"]);
+        uint later = api.AddHook("later", default, [text], ["name"]), made = api.AddHook("made");
 
         // Its description, as the editor and the compiler read it.
         var desc = ApiDescription.Parse(api.Describe());
@@ -318,10 +393,46 @@ static unsafe class Program
         Check(problems.Count == 2 && problems.Any(p => p.Function == "update" && p.Node == nope.Id && p.Message.Contains("nope")) &&
               problems.Any(p => p.Function == "nohook"), "problems: " + string.Join("; ", problems));
 
-        // A variable can't keep text, which points into the code it came from.
-        var wordy = Mover(1, out _);
-        wordy.Variables.Add(new() { Name = "name", Type = desc.Types.Values.First(t => t.Kind == TypeKind.String).Name });
-        Check(GraphCompiler.Compile(wordy, desc).Problems.Any(p => p.Message.Contains("holds text")), "a text variable is refused");
+        // Text kept: the instance's own in its variables, the calls' own while they run and wait.
+        string textType = desc.Types.Values.First(t => t.Kind == TypeKind.String).Name;
+        var wordy = GraphCompiler.Compile(Wordy(1, textType), desc);
+        Check(wordy.Image != null, "text compiled: " + string.Join("; ", wordy.Problems));
+        Check(host.Load("res://wordy.fxgraph", wordy.Image!, out ulong words) == ScriptingStatus.Ok,
+              "text loaded: " + string.Join("; ", host.Diagnostics(words).Select(d => d.Message)));
+        var said = vm.CreateInstance(words);
+        string Said(string name) => ((ReflectStr*)said.Variable(name)!.Value.Address)->ToString();
+        Tag* Tagged() => (Tag*)said.Variable("tag")!.Value.Address;
+        Check(Said("greeting") == "hello" && Tagged()->Id == 7 && Tagged()->Name.ToString() == "seven" && said.AtInitial("greeting") &&
+              said.AtInitial("tag"), "text variables start at their defaults");
+        ReflectStr returned;
+        Check(host.CallHook(words, pair, (void*)said.Pointer, null, &returned) == ScriptingStatus.Ok && returned.ToString() == "n2" &&
+              Said("greeting") == "n1" && !said.AtInitial("greeting"), $"two engine texts, each kept: {returned} {Said("greeting")}");
+        var given = (byte*)NativeMemory.Alloc(16);
+        var name = new ReflectStr(given, (nuint)Encoding.UTF8.GetBytes("renamed", new Span<byte>(given, 16)));
+        void** named = stackalloc void*[] { &name };
+        measured.Clear();
+        Check(host.CallHook(words, rename, (void*)said.Pointer, named) == ScriptingStatus.Ok, "renamed");
+        new Span<byte>(given, 16).Fill((byte)'x');
+        Check(Tagged()->Id == 8 && Tagged()->Name.ToString() == "renamed" && measured.SequenceEqual(["local"]),
+              $"given text kept in a record's field, a local's text: {Tagged()->Name} {string.Join(",", measured)}");
+        name = new ReflectStr(given, (nuint)Encoding.UTF8.GetBytes("waiting", new Span<byte>(given, 16)));
+        Check(host.CallHook(words, later, (void*)said.Pointer, named) == ScriptingStatus.Ok && vm.Waiting == 1, "waiting with text");
+        new Span<byte>(given, 16).Fill((byte)'x');
+        host.CallHook(words, pair, (void*)said.Pointer, null, &returned);
+        Check(vm.Tick(1) == 1 && Said("greeting") == "waiting", "a wait keeps the text it was given: " + Said("greeting"));
+        Check(host.CallHook(words, made, (void*)said.Pointer) == ScriptingStatus.Ok && Tagged()->Id == 2 && Tagged()->Name.ToString() == "made",
+              "a record with text made of constants");
+        fixed (byte* hello = "hello"u8)
+        {
+            var back = new ReflectStr(hello, 5);
+            said.Set("greeting", &back);
+        }
+        Check(Said("greeting") == "hello" && said.AtInitial("greeting"), "set from outside, its text copied");
+        Check(host.Reload(words, GraphCompiler.Compile(Wordy(2, textType), desc).Image!) == ScriptingStatus.Ok, "text reloaded");
+        Check(Said("greeting") == "hello" && Tagged()->Name.ToString() == "made" && *(int*)said.Variable("first")!.Value.Address == 4,
+              "text moved by name on a reload");
+        said.Dispose();
+        NativeMemory.Free(given);
 
         // The C# opcodes are the C core's.
         for (var op = Op.Nop; op < Op.Count; op++)

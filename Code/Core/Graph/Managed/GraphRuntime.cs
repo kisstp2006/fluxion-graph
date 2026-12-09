@@ -44,6 +44,8 @@ static unsafe partial class Native
     [LibraryImport(Lib), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl), typeof(CallConvSuppressGCTransition)])]
     internal static partial void* fx_graph_instance_memory(void* instance);
     [LibraryImport(Lib)] internal static partial byte fx_graph_instance_variable(void* instance, byte* name, nuint len, Value* value);
+    [LibraryImport(Lib)] internal static partial int fx_graph_instance_set(void* instance, byte* name, nuint len, void* value);
+    [LibraryImport(Lib)] internal static partial byte fx_graph_instance_at_initial(void* instance, byte* name, nuint len);
     [LibraryImport(Lib)] internal static partial ImageHeader* fx_graph_module_image(void* runtime, ulong module);
     [LibraryImport(Lib)] internal static partial uint fx_graph_node_at(ImageHeader* image, uint function, uint pc);
 }
@@ -148,7 +150,8 @@ public sealed unsafe class GraphInstance : IDisposable
     public ulong Module { get; }
     /// <summary>What a host's CallHook and an entry take as their instance.</summary>
     public nint Pointer => (nint)handle;
-    /// <summary>Its variables, as the image lays them out, until the next reload.</summary>
+    /// <summary>Its variables, as the image lays them out, until the next reload. Their text is read here, and written
+    /// only by <see cref="Set"/>.</summary>
     public void* Memory => Native.fx_graph_instance_memory(handle);
 
     /// <summary>A variable by name, through reflection; null if there is none.</summary>
@@ -158,6 +161,21 @@ public sealed unsafe class GraphInstance : IDisposable
         Value v;
         fixed (byte* p = bytes)
             return Native.fx_graph_instance_variable(handle, p, (nuint)bytes.Length, &v) != 0 ? v : null;
+    }
+
+    /// <summary>A variable given the value at <paramref name="value"/>, laid out as its type is: its text copied as the
+    /// instance's own, the text it held before freed.</summary>
+    public void Set(string name, void* value)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(name);
+        fixed (byte* p = bytes) Native.Check(Native.fx_graph_instance_set(handle, p, (nuint)bytes.Length, value), $"set the variable {name}");
+    }
+
+    /// <summary>Whether a variable holds its initial value, its text by what it says; false if there is none.</summary>
+    public bool AtInitial(string name)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(name);
+        fixed (byte* p = bytes) return Native.fx_graph_instance_at_initial(handle, p, (nuint)bytes.Length) != 0;
     }
 
     public void Dispose()

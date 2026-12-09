@@ -96,6 +96,12 @@ host.call_hook(door, update, (void*)on_door, { &dt })!;
   called straight through its pointer.
 - **A wait costs nothing until it waits.** A call that waits takes its
   frames off the stack into a fiber, which `tick` puts back.
+- **Text is kept where it is used.** A text constant points into the
+  image. Text an engine function gives, a call is given or a variable is
+  read as is copied onto the thread's text, which lasts until the next
+  outermost call, or as long as a call that waits on it. A variable's text,
+  a record field's too, is the instance's own, copied when it is set
+  (`GraphInstance.Set`) and moved by a reload.
 - **Errors name the node.** A division by zero, a loop past its budget, an
   engine function that raised: each is reported against the graph's file,
   with the node's id as its line, through the host's diagnostics.

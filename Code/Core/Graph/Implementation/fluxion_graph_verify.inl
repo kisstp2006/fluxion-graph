@@ -79,8 +79,10 @@ static bool check_code(checker *c) {
             case FX_GRAPH_OP_MOV4: ok = fits(a[0], 4, 4, fs) && fits(a[1], 4, 4, fs); break;
             case FX_GRAPH_OP_MOV8: ok = fits(a[0], 8, 8, fs) && fits(a[1], 8, 8, fs); break;
             case FX_GRAPH_OP_MOVN: ok = a[2] && fits(a[0], a[2], 1, fs) && fits(a[1], a[2], 1, fs); break;
-            case FX_GRAPH_OP_IN: ok = a[2] && fits(a[0], a[2], 1, fs) && fits(a[1], a[2], 1, h->instance_size); break;
-            case FX_GRAPH_OP_OUT: ok = a[2] && fits(a[0], a[2], 1, h->instance_size) && fits(a[1], a[2], 1, fs); break;
+            case FX_GRAPH_OP_IN: ok = a[2] && fits(a[0], a[2], 1, fs) && fits(a[1], a[2], 1, h->instance_size) && !touches_text(u, a[1], a[2]); break;
+            case FX_GRAPH_OP_OUT: ok = a[2] && fits(a[0], a[2], 1, h->instance_size) && fits(a[1], a[2], 1, fs) && !touches_text(u, a[0], a[2]); break;
+            case FX_GRAPH_OP_IN_TEXT: ok = a[1] < h->variables.count && fits(a[0], u->vars[a[1]].size, 1, fs); break;
+            case FX_GRAPH_OP_OUT_TEXT: ok = a[0] < h->variables.count && fits(a[1], u->vars[a[0]].size, 1, fs); break;
             case FX_GRAPH_OP_SELF: ok = fits(a[0], 8, 8, fs); break;
             case FX_GRAPH_OP_JMP: ok = a[0] < n && starts[a[0]]; break;
             case FX_GRAPH_OP_JT: case FX_GRAPH_OP_JF: ok = fits(a[0], 1, 1, fs) && a[1] < n && starts[a[1]]; break;

@@ -2,10 +2,12 @@
 /* The VM from C: a graph written by hand - variables, a hook, a loop, a
  * call of its own, an engine call, an event handled and emitted, a wait -
  * run through the scripting host, reloaded with its variables moved, and
- * images the checker must refuse. */
+ * images the checker must refuse; then text kept in variables, records and
+ * waits. */
 #include "graph_asm.h"
 #include "fluxion_test.h"
 
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -22,6 +24,15 @@ static uint32_t update_hook;
 static void add(void *context, void *const *args, void *result) {
     (void)context;
     *(float *)result = *(float *)args[0] + *(float *)args[1];
+}
+
+/* "n" and the number, in one room each call writes again, as an engine's
+ * text result is. */
+static void name_of(void *context, void *const *args, void *result) {
+    (void)context;
+    static char room[16];
+    int len = snprintf(room, sizeof room, "n%d", (int)*(int32_t *)args[0]);
+    *(fx_reflect_str *)result = (fx_reflect_str){room, (size_t)len};
 }
 
 /* The mover graph; v2 lays its variables out otherwise and adds one. */
@@ -324,6 +335,163 @@ static void test_refused(void) {
     free(image);
 }
 
+/* A label: a number and its text. */
+typedef struct label {
+    int32_t id;
+    fx_reflect_str name;
+} label;
+
+static bool text_is(fx_reflect_str s, const char *want) { return s.len == strlen(want) && (!s.len || memcmp(s.ptr, want, s.len) == 0); }
+
+static fx_reflect_str var_text(fx_graph_instance *inst, const char *name) {
+    fx_reflect_value v;
+    FX_REQUIRE(fx_graph_instance_variable(inst, name, strlen(name), &v));
+    return *(fx_reflect_str *)v.ptr;
+}
+
+/* A text variable's initial value: the name of its text in the strings. */
+static void named(gasm *a, uint8_t *at, const char *s) {
+    fx_graph_name n = gasm_name(a, s);
+    memcpy(at, &n, sizeof n);
+}
+
+/* Variables of text, and a record holding text; v2 puts them in other
+ * places and adds one. */
+static void *texts(bool v2, size_t *len) {
+    static gasm g;
+    gasm *a = &g;
+    memset(a, 0, sizeof *a);
+    uint8_t hello[16] = {0}, seven[24] = {7}, fresh[16] = {0};
+    named(a, hello, "hello");
+    named(a, seven + 8, "seven");
+    uint32_t greeting = 0, tag = 1;
+    if (v2) {
+        named(a, fresh, "fresh");
+        gasm_variable(a, "extra", "text", 16, fresh);
+        tag = a->nvar, gasm_variable(a, "tag", "label", 24, seven);
+        greeting = a->nvar, gasm_variable(a, "greeting", "text", 16, hello);
+    } else {
+        gasm_variable(a, "greeting", "text", 16, hello);
+        gasm_variable(a, "tag", "label", 24, seven);
+    }
+    uint32_t name_of = gasm_import(a, FX_GRAPH_IMPORT_FUNCTION, "name.of", "int32_t:text");
+
+    /* pair(): greeting = name.of(1); return name.of(2) - the first kept
+     * though the engine wrote the second where it was. */
+    int32_t one_two[2] = {1, 2};
+    gasm_function(a, "pair", ":text", 48, one_two, 8, NULL, 0, 16);
+    E(a, OP(CALL), name_of, 16, 1, 0);
+    E(a, OP(CALL), name_of, 32, 1, 4);
+    E(a, OP(OUT_TEXT), greeting, 16);
+    E(a, OP(RET), 32);
+    gasm_end(a);
+
+    /* get(): greeting */
+    gasm_function(a, "get", ":text", 16, NULL, 0, NULL, 0, 16);
+    E(a, OP(IN_TEXT), 0, greeting);
+    E(a, OP(RET), 0);
+    gasm_end(a);
+
+    /* rename(name): tag.name = name */
+    gasm_function(a, "rename", "text:", 48, NULL, 0, (fx_graph_slot[]){{0, 16}}, 1, 0);
+    E(a, OP(IN_TEXT), 16, tag);
+    E(a, OP(MOVN), 24, 0, 16);
+    E(a, OP(OUT_TEXT), tag, 16);
+    E(a, OP(RET), NONE);
+    gasm_end(a);
+
+    /* later(name): wait 0.5; greeting = name */
+    float half = 0.5f;
+    gasm_function(a, "later", "text:", 32, &half, 4, (fx_graph_slot[]){{16, 16}}, 1, 0);
+    E(a, OP(WAIT), 0);
+    E(a, OP(OUT_TEXT), greeting, 16);
+    E(a, OP(RET), NONE);
+    gasm_end(a);
+    return gasm_image(a, len);
+}
+
+static void test_text(void) {
+    size_t len;
+    void *image = texts(false, &len);
+    fx_scripting_module m;
+    OK(fx_scripting_host_load(host, S("res://texts.fxgb"), image, len, &m));
+    free(image);
+    fx_graph_instance *inst, *other;
+    OK(fx_graph_instance_create(rt, m, 1, &inst));
+    OK(fx_graph_instance_create(rt, m, 2, &other));
+    FX_CHECK(text_is(var_text(inst, "greeting"), "hello") && fx_graph_instance_at_initial(inst, S("greeting")));
+    fx_reflect_value v;
+    FX_REQUIRE(fx_graph_instance_variable(inst, S("tag"), &v));
+    FX_CHECK(((label *)v.ptr)->id == 7 && text_is(((label *)v.ptr)->name, "seven") && fx_graph_instance_at_initial(inst, S("tag")));
+    FX_CHECK(var_text(inst, "greeting").ptr != var_text(other, "greeting").ptr);
+
+    /* Two engine results, each kept; the variable's text its own. */
+    fx_reflect_str r = {0};
+    OK(call(m, inst, "pair", NULL, &r));
+    FX_CHECK(text_is(r, "n2") && text_is(var_text(inst, "greeting"), "n1") && !fx_graph_instance_at_initial(inst, S("greeting")));
+    OK(call(m, inst, "get", NULL, &r));
+    FX_CHECK(text_is(r, "n1") && r.ptr != var_text(inst, "greeting").ptr);
+    FX_CHECK(text_is(var_text(other, "greeting"), "hello"));
+
+    /* Text given to a call, kept in a record's field. */
+    char given[8] = "renamed";
+    fx_reflect_str name = {given, 7};
+    void *args[] = {&name};
+    OK(call(m, inst, "rename", args, NULL));
+    memset(given, 'x', 7);
+    FX_REQUIRE(fx_graph_instance_variable(inst, S("tag"), &v));
+    FX_CHECK(((label *)v.ptr)->id == 7 && text_is(((label *)v.ptr)->name, "renamed") && !fx_graph_instance_at_initial(inst, S("tag")));
+
+    /* A wait keeps the text it was given, through other calls. */
+    memcpy(given, "waiting", 7);
+    OK(call(m, inst, "later", args, NULL));
+    memset(given, 'x', 7);
+    for (int i = 0; i < 3; i++) OK(call(m, other, "pair", NULL, &r));
+    FX_CHECK(fx_graph_tick(rt, 1) == 1 && text_is(var_text(inst, "greeting"), "waiting"));
+
+    /* Set from outside, the value's text copied; then back to its initial. */
+    fx_reflect_str again = {"hello", 5};
+    OK(fx_graph_instance_set(inst, S("greeting"), &again));
+    FX_CHECK(var_text(inst, "greeting").ptr != again.ptr && fx_graph_instance_at_initial(inst, S("greeting")));
+    FX_CHECK(fx_graph_instance_set(inst, S("nope"), &again) == FX_SCRIPTING_NOT_FOUND);
+    fx_reflect_str same_text = var_text(inst, "greeting");
+    OK(fx_graph_instance_set(inst, S("greeting"), &same_text));
+    FX_CHECK(text_is(var_text(inst, "greeting"), "hello"));
+
+    /* A reload moves the text by name, and a new variable's comes from the strings. */
+    OK(call(m, inst, "pair", NULL, &r));
+    image = texts(true, &len);
+    OK(fx_scripting_host_reload(host, m, image, len));
+    free(image);
+    FX_REQUIRE(fx_graph_instance_variable(inst, S("tag"), &v));
+    FX_CHECK(text_is(var_text(inst, "greeting"), "n1") && text_is(((label *)v.ptr)->name, "renamed") && text_is(var_text(inst, "extra"), "fresh"));
+    FX_CHECK(text_is(var_text(other, "greeting"), "n1") && fx_graph_instance_at_initial(other, S("tag")));
+    OK(call(m, inst, "get", NULL, &r));
+    FX_CHECK(text_is(r, "n1"));
+
+    fx_graph_instance_destroy(other);
+    fx_graph_instance_destroy(inst);
+    fx_scripting_host_unload(host, m);
+
+    /* IN and OUT may not reach a variable's text, nor an initial text the strings. */
+    static gasm g;
+    uint8_t far[16] = {0};
+    fx_graph_name out_of_bounds = {1000, 4};
+    memcpy(far, &out_of_bounds, sizeof out_of_bounds);
+    for (int k = 0; k < 3; k++) {
+        memset(&g, 0, sizeof g);
+        gasm_variable(&g, "greeting", "text", 16, k == 2 ? far : NULL);
+        gasm_function(&g, "f", ":", 32, NULL, 0, NULL, 0, 0);
+        if (k == 0) E(&g, OP(IN), 0, 8, 8);
+        if (k == 1) E(&g, OP(OUT), 4, 0, 4);
+        E(&g, OP(RET), NONE);
+        gasm_end(&g);
+        image = gasm_image(&g, &len);
+        refused(image, len, k == 2 ? "initial text" : "operands");
+        free(image);
+    }
+}
+
 int main(void) {
     FX_REQUIRE(fx_graph_abi_version() == FX_GRAPH_ABI_VERSION);
     FX_REQUIRE(fx_reflect_registry_create(&types) == FX_REFLECT_OK);
@@ -335,12 +503,21 @@ int main(void) {
     OK(fx_scripting_api_add_function(api, &add_desc, NULL));
     OK(fx_scripting_api_add_event(api, &(fx_scripting_event_desc){.name = "hit", .payload = f32}, NULL));
     OK(fx_scripting_api_add_hook(api, &(fx_scripting_hook_desc){.name = "update", .params = two, .param_count = 1}, &update_hook));
+    const fx_reflect_type *text_type, *label_type, *i32 = fx_reflect_registry_find(types, S("int32_t"));
+    FX_REQUIRE(fx_reflect_registry_define_string(types, "text", sizeof(fx_reflect_str), _Alignof(fx_reflect_str), NULL, &text_type) == FX_REFLECT_OK);
+    fx_reflect_field_desc label_fields[] = {{.name = "id", .type = i32, .offset = offsetof(label, id)},
+                                            {.name = "name", .type = text_type, .offset = offsetof(label, name)}};
+    fx_reflect_record_desc label_desc = {.name = "label", .size = sizeof(label), .alignment = _Alignof(label), .fields = label_fields, .field_count = 2};
+    FX_REQUIRE(fx_reflect_registry_define_record(types, &label_desc, &label_type) == FX_REFLECT_OK);
+    fx_scripting_function_desc name_desc = {.name = "name.of", .params = &i32, .param_count = 1, .result = text_type, .invoke = name_of};
+    OK(fx_scripting_api_add_function(api, &name_desc, NULL));
     OK(fx_scripting_events_create(api, &events));
     OK(fx_scripting_host_create(api, events, &host));
     OK(fx_graph_runtime_create(host, NULL, &rt));
 
     test_run();
     test_refused();
+    test_text();
 
     fx_scripting_host_destroy(host);
     fx_graph_runtime_destroy(rt);

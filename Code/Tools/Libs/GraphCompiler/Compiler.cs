@@ -76,7 +76,7 @@ sealed class Module(Catalog catalog, bool trace)
     public readonly Catalog Catalog = catalog;
     public readonly bool Trace = trace;
     public readonly ImageWriter Image = new();
-    public readonly Dictionary<string, (int Offset, TypeInfo Type)> Variables = [];
+    public readonly Dictionary<string, (int Index, int Offset, TypeInfo Type)> Variables = [];
     readonly Dictionary<(ImportKind, string), uint> imports = [];
 
     public ApiDescription Api => Catalog.Api;
@@ -92,11 +92,23 @@ sealed class Module(Catalog catalog, bool trace)
         {
             if (!names.Add(v.Name)) throw new CompileError(0, $"two variables called {v.Name}");
             var t = Type(v.Type);
-            if (HoldsText(t)) throw new CompileError(0, $"the variable {v.Name} holds text, which a variable can't keep yet: it would outlive the code it is in");
             int a = Math.Clamp(t.Alignment, 1, 16);
             size = (size + a - 1) & -a;
-            Variables[v.Name] = (size, t);
-            Image.Variables.Add(new(v.Name, t.Name, (uint)size, (uint)t.Size, v.Default == null ? null : Bytes(t, v.Default), v.Exported));
+            Variables[v.Name] = (Image.Variables.Count, size, t);
+            // Its text named where it goes, in the strings: the VM copies it for each instance.
+            byte[]? initial = null;
+            if (v.Default != null)
+            {
+                var texts = new List<(int At, string Text)>();
+                initial = Bytes(t, v.Default, texts);
+                foreach (var (at, s) in texts)
+                {
+                    var (offset, length) = Image.Text(s);
+                    BinaryPrimitives.WriteUInt32LittleEndian(initial.AsSpan(at), offset);
+                    BinaryPrimitives.WriteUInt32LittleEndian(initial.AsSpan(at + 4), length);
+                }
+            }
+            Image.Variables.Add(new(v.Name, t.Name, (uint)size, (uint)t.Size, initial, v.Exported));
             size += t.Size;
             align = Math.Max(align, a);
         }
@@ -111,21 +123,26 @@ sealed class Module(Catalog catalog, bool trace)
         return imports[(kind, name)] = (uint)(Image.Imports.Count - 1);
     }
 
-    /// <summary>Whether a value of <paramref name="t"/> is or has text, which points into the code it came from.</summary>
+    /// <summary>Whether a value of <paramref name="t"/> is or has text: a pointer, which no constant can hold, and which a
+    /// variable owns.</summary>
     public bool HoldsText(TypeInfo t) => t.Kind == TypeKind.String || t.Kind == TypeKind.Record && t.Fields.Any(field => HoldsText(Type(field.Type)));
 
     /// <summary>"a,b:r", as the VM checks an import's or a function's against the engine.</summary>
     public static string Signature(IEnumerable<string> types, string result) => string.Join(",", types) + ":" + result;
 
-    /// <summary>A value of t as JSON gives it, laid out as t is: a number, a bool, an array or object of a record's fields.</summary>
-    public byte[] Bytes(TypeInfo t, JsonNode? v, uint node = 0)
+    /// <summary>A value of t as JSON gives it, laid out as t is: a number, a bool, an array or object of a record's fields.
+    /// Text is left zero, and added to <paramref name="texts"/> with where it goes.</summary>
+    public byte[] Bytes(TypeInfo t, JsonNode? v, List<(int At, string Text)> texts, uint node = 0)
     {
         var b = new byte[t.Size];
-        Write(b, t, v, node);
+        Write(b, 0, t, v, texts, node);
         return b;
     }
 
-    void Write(Span<byte> b, TypeInfo t, JsonNode? v, uint node)
+    /// <summary>Text as a pin's or a variable's value gives it: a JSON string, or any other JSON as it is written.</summary>
+    public static string TextOf(JsonNode v) => v.GetValueKind() == JsonValueKind.String ? v.GetValue<string>() : v.ToJsonString();
+
+    void Write(Span<byte> b, int at, TypeInfo t, JsonNode? v, List<(int At, string Text)> texts, uint node)
     {
         if (v == null) return;
         try
@@ -139,14 +156,14 @@ sealed class Module(Catalog catalog, bool trace)
                     break;
                 case TypeKind.Float when t.Size == 4: BinaryPrimitives.WriteSingleLittleEndian(b, (float)Number(v)); break;
                 case TypeKind.Float when t.Size == 8: BinaryPrimitives.WriteDoubleLittleEndian(b, Number(v)); break;
-                case TypeKind.String: throw new CompileError(node, "text is given to a call or a local, not kept in a record's field");
+                case TypeKind.String: texts.Add((at, TextOf(v))); break;
                 case TypeKind.Record:
                     for (int i = 0; i < t.Fields.Count; i++)
                     {
                         var fl = t.Fields[i];
                         var x = v is JsonArray a ? (i < a.Count ? a[i] : null) : v is JsonObject o ? o[fl.Name] : null;
                         var ft = Type(fl.Type, node);
-                        Write(b.Slice(fl.Offset, ft.Size), ft, x, node);
+                        Write(b.Slice(fl.Offset, ft.Size), at + fl.Offset, ft, x, texts, node);
                     }
                     break;
             }
@@ -214,7 +231,10 @@ sealed class FunctionCompiler(Module m, Function f, uint index)
         {
             if (locals.ContainsKey(l.Name)) throw Error($"two locals called {l.Name}");
             var t = Type(l.Type);
-            locals[l.Name] = new(Constant(m.Bytes(t, l.Default), t.Alignment, shared: false), t);
+            var texts = new List<(int At, string Text)>();
+            var local = locals[l.Name] = new(Constant(m.Bytes(t, l.Default, texts), t.Alignment, shared: false), t);
+            // Its text, set as each call starts: the constants it starts as leave it empty.
+            foreach (var (at, s) in texts) Text(local.Slot.At(at), s);
         }
         Run(entries[0].Id, new Cont(0, null));
         foreach (var l in labels.Values)
@@ -253,14 +273,24 @@ sealed class FunctionCompiler(Module m, Function f, uint index)
         return new(at, true);
     }
 
-    /// <summary>A value set on a pin: a constant, or text pointed at in the image's strings by a TEXT instruction.</summary>
+    /// <summary>A value set on a pin: a constant, or one with its text pointed at in the image's strings by TEXT
+    /// instructions.</summary>
     Val Constant(TypeInfo t, JsonNode? v)
     {
-        if (t.Kind != TypeKind.String) return new(Constant(m.Bytes(t, v, node), t.Alignment), t);
+        var texts = new List<(int At, string Text)>();
+        var bytes = m.Bytes(t, v, texts, node);
+        if (!m.HoldsText(t)) return new(Constant(bytes, t.Alignment), t);
         var d = Alloc(t);
-        var (offset, length) = m.Image.Text(v is null ? "" : v.GetValueKind() == JsonValueKind.String ? v.GetValue<string>() : v.ToJsonString());
-        Op(Graph.Op.Text, d, offset, length);
+        if (t.Kind == TypeKind.String && texts.Count == 0) texts.Add((0, ""));
+        if (t.Kind != TypeKind.String) Move(d, new(Constant(bytes, t.Alignment), t));
+        foreach (var (at, s) in texts) Text(d.Slot.At(at), s);
         return d;
+    }
+
+    void Text(Slot at, string text)
+    {
+        var (offset, length) = m.Image.Text(text);
+        Op(Graph.Op.Text, at, offset, length);
     }
 
     // ------------------------------------------------------------------ code
@@ -406,7 +436,7 @@ sealed class FunctionCompiler(Module m, Function f, uint index)
 
     Val Local(Node n) => locals.TryGetValue(n.Member, out var v) ? v : throw Error($"no local called {n.Member}");
 
-    (int Offset, TypeInfo Type) Variable(Node n) => m.Variables.TryGetValue(n.Member, out var v) ? v : throw Error($"no variable called {n.Member}");
+    (int Index, int Offset, TypeInfo Type) Variable(Node n) => m.Variables.TryGetValue(n.Member, out var v) ? v : throw Error($"no variable called {n.Member}");
 
     Val Pure(Node n, string pin)
     {
@@ -414,9 +444,10 @@ sealed class FunctionCompiler(Module m, Function f, uint index)
         {
             case "var.get":
             {
-                var (at, t) = Variable(n);
+                var (index, at, t) = Variable(n);
                 var d = Alloc(t);
-                Op(Graph.Op.In, d, at, t.Size);
+                if (m.HoldsText(t)) Op(Graph.Op.InText, d, index);
+                else Op(Graph.Op.In, d, at, t.Size);
                 return d;
             }
             case "literal": return Constant(Type(n.Type.Length > 0 ? n.Type : api.Float), n.Values.GetValueOrDefault("value"));
@@ -615,9 +646,10 @@ sealed class FunctionCompiler(Module m, Function f, uint index)
                 break;
             case "var.set":
             {
-                var (at, t) = Variable(n);
+                var (index, at, t) = Variable(n);
                 var v = Input(n, "value", t);
-                Op(Graph.Op.Out, at, v, t.Size);
+                if (m.HoldsText(t)) Op(Graph.Op.OutText, index, v);
+                else Op(Graph.Op.Out, at, v, t.Size);
                 Give(n, "value", v);
                 Chain(n, "then", k);
                 break;

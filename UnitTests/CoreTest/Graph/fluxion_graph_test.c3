@@ -63,6 +63,11 @@ fn void runs_a_graph() @test
 	host.call_hook(door, update, (void*)on_door, { &dt })!!;
 	Value total = on_door.variable("total")!!;
 	test::@check(*(float*)total.ptr == 1, "total: %s", *(float*)total.ptr);
+	test::@check(!on_door.at_initial("total"), "total moved off its initial value");
+	float none = 0;
+	on_door.set("total", &none)!!;
+	test::@check(*(float*)total.ptr == 0 && on_door.at_initial("total"), "total set back");
+	test::@check(@catch(on_door.set("nope", &none)) == scripting::NOT_FOUND, "no such variable");
 	test::@check(vm.image(door).node_at(0, 0) == graph::NONE, "no lines");
 	test::@check(vm.waiting() == 0, "nothing waits");
 
