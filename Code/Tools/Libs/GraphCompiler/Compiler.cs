@@ -357,15 +357,16 @@ sealed class FunctionCompiler(Module m, Function f, uint index)
 
     Node NodeOf(uint id) => f.Node(id) ?? throw Error($"a link to node {id}, which is gone");
 
-    /// <summary>What an input is given: its link's value or the value set on it, as type (or its pin's).</summary>
-    Val Input(Node n, string pin, TypeInfo? want)
+    /// <summary>What an input is given: its link's value or the value set on it, else <paramref name="unset"/>, as type
+    /// (or its pin's).</summary>
+    Val Input(Node n, string pin, TypeInfo? want, JsonNode? unset = null)
     {
         Val v;
         if (f.Into(n.Id, pin) is { } l) v = Value(l.From);
         else
         {
             var t = want ?? (cat.FindPin(f, n, pin, false)?.Type is { Length: > 0 } pt ? Type(pt) : Type(api.Float));
-            v = Constant(t, n.Values.GetValueOrDefault(pin));
+            v = Constant(t, n.Values.GetValueOrDefault(pin) ?? unset);
         }
         return want == null ? v : Cast(v, want);
     }
@@ -527,6 +528,7 @@ sealed class FunctionCompiler(Module m, Function f, uint index)
         var (ps, res) = cat.Callee(n);
         uint target;
         Op op;
+        List<ParamInfo>? described = null;
         if (n.Kind == "graph.call")
         {
             int i = m.Catalog.File.Functions.FindIndex(g => g.Name == n.Member);
@@ -538,8 +540,10 @@ sealed class FunctionCompiler(Module m, Function f, uint index)
         {
             var fn = api.Function(n.Member) ?? throw Error($"the engine has no function called {n.Member}");
             (target, op) = (m.Import(ImportKind.Function, fn.Name, Module.Signature(fn.Params.Select(p => p.Type), fn.Result)), Graph.Op.Call);
+            described = fn.Params;
         }
-        var args = ps.Select(p => (object)Input(n, p.Name, Type(p.Type))).ToList();
+        // An engine function's parameter left unset is given the default the API describes.
+        var args = ps.Select((p, i) => (object)Input(n, p.Name, Type(p.Type), described?[i].Default)).ToList();
         Val? r = null;
         if (res.Length > 0) r = cat.IsPure(n) ? Alloc(Type(res)) : Output(n, "value", Type(res));
         args.InsertRange(0, [target, r is { } rv ? rv : ImageFormat.None, ps.Count]);

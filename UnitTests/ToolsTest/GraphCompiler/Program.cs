@@ -148,9 +148,9 @@ static unsafe class Program
         rd.Link(rs, "then", wait, "in");
         rd.Link(wait, "then", hundred, "in");
 
-        // touch(): log(self.heal(5)).
+        // touch(): log(self.heal()), its amount the API's default, 5.
         var to = Hook(g, "touch", out var tos);
-        var heal = Node(to, "call", "Entity.heal").Set("amount", 5);
+        var heal = Node(to, "call", "Entity.heal");
         var tlog = Node(to, "call", "log");
         to.Link(Node(to, "self"), "value", heal, "self");
         to.Link(tos, "then", heal, "in");
@@ -196,7 +196,7 @@ static unsafe class Program
         using var api = new ScriptApi(types);
         api.AddFunction(new ScriptFunction("add", &Add, f32, [f32, f32], ["a", "b"], "a + b", flags: ApiDescription.PureFlag));
         api.AddFunction(new ScriptFunction("log", &Log, default, [f32], ["x"]));
-        entityClass = api.AddClass("Entity", types.Record<Body>(), methods: new ScriptFunction("heal", &Heal, f32, [f32], ["amount"]));
+        entityClass = api.AddClass("Entity", types.Record<Body>(), methods: new ScriptFunction("heal", &Heal, f32, [f32], ["amount"], defaults: [BitConverter.GetBytes(5f)]));
         uint hit = api.AddEvent("hit", f32);
         api.AddEvent("moved", vec2);
         uint update = api.AddHook("update", default, [f32], ["dt"]);
@@ -207,6 +207,7 @@ static unsafe class Program
         var desc = ApiDescription.Parse(api.Describe());
         Check(desc.Function("add") is { Pure: true } && desc.Function("log") is { Pure: false }, "pure as flagged");
         Check(desc.Function("Entity.heal") is { } hl && hl.Params.Count == 2 && hl.Params[0].Type == desc.Handle, "a method takes the handle first");
+        Check(desc.Function("Entity.heal")!.Params[1].Default?.GetValue<double>() == 5 && desc.Function("log")!.Params[0].Default == null, "a parameter's default");
         Check(desc.Type("Vec2") is { Kind: TypeKind.Record, Size: 8 } v && v.Fields.Count == 2 && v.Fields[1] == new FieldInfo("Y", "float", 4), "a record's fields");
         Check(desc.Hooks["score"].Result == "int" && desc.Events["hit"].Payload == "float" && desc.Float == "float" && desc.Int == "int", "hooks, events, scalars");
 
@@ -251,7 +252,7 @@ static unsafe class Program
         Check(vm.Tick(0.3) == 0 && vm.Tick(0.3) == 1 && vm.Waiting == 0 && Int("count") == 100, "went on after half a second");
 
         logged.Clear();
-        Check(host.CallHook(mover, touch, (void*)on.Pointer) == ScriptingStatus.Ok && hero->Health == 55 && logged.SequenceEqual([55f]), "a method on self");
+        Check(host.CallHook(mover, touch, (void*)on.Pointer) == ScriptingStatus.Ok && hero->Health == 55 && logged.SequenceEqual([55f]), "a method on self, given its default");
         Check(host.CallHook(mover, move, (void*)on.Pointer) == ScriptingStatus.Ok && logged[^1] == 5, "vectors: " + logged[^1]);
         var pos = *(Vec2*)on.Variable("pos")!.Value.Address;
         Check(pos.X == 3 && pos.Y == 4, "pos moved");

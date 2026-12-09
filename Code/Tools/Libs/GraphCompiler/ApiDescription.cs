@@ -2,6 +2,7 @@
 // The engine's scripting API as fx_scripting_api_describe gives it: what a
 // graph may call, handle, emit and be called as, and the types they use.
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Fluxion.Graph.Compiler;
 
@@ -16,7 +17,8 @@ public sealed record TypeInfo(string Name, TypeKind Kind, int Size, int Alignmen
     public List<FieldInfo> Fields { get; init; } = [];
 }
 
-public readonly record struct ParamInfo(string Name, string Type);
+/// <summary>A parameter; <see cref="Default"/> is what a call that leaves it unset gives, when the API says.</summary>
+public readonly record struct ParamInfo(string Name, string Type, JsonNode? Default = null);
 
 public sealed record FunctionInfo(string Name, string Doc, List<ParamInfo> Params, string Result, uint Flags)
 {
@@ -125,7 +127,9 @@ public sealed class ApiDescription
                    e.TryGetProperty("flags", out var fl) ? fl.GetUInt32() : 0) { Class = owner };
     }
 
-    static List<ParamInfo> Params(JsonElement e) => [.. GraphFile.Items(e, "params").Select(p => new ParamInfo(GraphFile.Str(p, "name"), GraphFile.Str(p, "type")))];
+    static List<ParamInfo> Params(JsonElement e) =>
+        [.. GraphFile.Items(e, "params").Select(p => new ParamInfo(GraphFile.Str(p, "name"), GraphFile.Str(p, "type"),
+                                                                   p.TryGetProperty("default", out var d) ? JsonNode.Parse(d.GetRawText()) : null))];
 
     static int Number(JsonElement e, string name) => e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Number ? p.GetInt32() : 0;
 }
