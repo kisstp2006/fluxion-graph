@@ -3,6 +3,10 @@
 const std = @import("std");
 
 const c_flags: []const []const u8 = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" };
+/// The VM's dispatch: clang folds every `goto *` into one indirect jump and copies it back into each instruction's
+/// code only for a jump of at most 16 targets, so the VM's would be shared and predicted as one. Without the limit
+/// each instruction ends in its own jump, predicted from the one before it.
+const vm_flags: []const []const u8 = &.{ "-mllvm", "-tail-dup-pred-size=1024", "-mllvm", "-tail-dup-succ-size=1024" };
 const core_dir = "Code/Core/Graph/";
 const test_dir = "UnitTests/CoreTest/Graph/";
 
@@ -124,7 +128,7 @@ fn coreLibrary(
 ) *std.Build.Step.Compile {
     const m = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .pic = true });
     includes(b, m);
-    m.addCSourceFile(.{ .file = b.path(core_dir ++ "Implementation/fluxion_graph.c"), .flags = std.mem.concat(b.allocator, []const u8, &.{ c_flags, defines }) catch @panic("out of memory") });
+    m.addCSourceFile(.{ .file = b.path(core_dir ++ "Implementation/fluxion_graph.c"), .flags = std.mem.concat(b.allocator, []const u8, &.{ c_flags, vm_flags, defines }) catch @panic("out of memory") });
     const lib = b.addLibrary(.{ .name = name, .linkage = linkage, .root_module = m });
     if (linkage == .static) lib.bundle_compiler_rt = true;
     lib.installHeader(b.path(core_dir ++ "fluxion_graph.h"), "fluxion_graph.h");

@@ -124,20 +124,26 @@ in its `Outcome`.
 
 | | |
 | --- | --- |
-| fib(32), recursive, graph calls | 177 ms |
-| a loop of 50 million adds | 537 ms (10.7 ns a turn) |
-| an engine function called in a loop | 11.5 ns |
-| the graph's own function called in a loop | 18.9 ns |
-| a hook called, empty | 14.5 ns |
-| a hook called, one instance at a time | 25.6 ns |
-| a hook called on 1024 instances at once, each | 21.6 ns |
-| an event emitted to 1024 handlers, each | 22.1 ns |
-| a wait and its resume | 41.9 ns |
-| an image loaded and verified | 7.4 us |
+| fib(32), recursive, graph calls | 144 ms |
+| a loop of 50 million adds | 513 ms (10.3 ns a turn) |
+| an engine function called in a loop | 10.2 ns |
+| the graph's own function called in a loop | 17.7 ns |
+| a hook called, empty | 14.1 ns |
+| a hook called, one instance at a time | 26.6 ns |
+| a hook called on 1024 instances at once, each | 22.6 ns |
+| an event emitted to 1024 handlers, each | 21.8 ns |
+| a wait and its resume | 41.7 ns |
+| an image loaded and verified | 7.1 us |
+
+Each instruction ends in a jump of its own to the next one's code, so the
+processor predicts each from the one before it. Clang shares one jump among
+all instructions unless it is told to copy jumps with more than 16 targets;
+`build.zig` tells it, which makes fib(32) about 15% and the loop about 13%
+faster than the shared jump, timed in turns.
 
 The graphs this replaces compiled to Flux and ran on its VM: the same
 fib(32) took 275 to 430 ms and the loop 0.9 to 1.2 s there, timed as whole
-processes, start-up and all, so this is 1.5 to 2.4 times as fast.
+processes, start-up and all, so this is 1.8 to 3 times as fast.
 
 ## Install
 
