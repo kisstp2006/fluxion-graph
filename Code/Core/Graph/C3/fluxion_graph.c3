@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: MIT OR Apache-2.0
 <*
  Fluxion Graph for C3: the VM that runs compiled graphs as a runtime of
  Fluxion Scripting's host, through the C core

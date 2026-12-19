@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // What each kind of node is: its pins, their types, its title and where the
 // palette lists it. The compiler and the editor both ask this, so a pin the
 // editor draws is one the compiler reads.

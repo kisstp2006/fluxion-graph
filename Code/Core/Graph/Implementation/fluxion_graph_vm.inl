@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /*
  * The interpreter. Its frames are on the thread's stack, one after
  * another from rb, each a frame_head and the function's frame; a frame's

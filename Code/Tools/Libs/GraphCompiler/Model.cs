@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // What a graph's file holds: its variables, and its functions, each a graph
 // of nodes and the links between their pins. Read and written as JSON.
 //

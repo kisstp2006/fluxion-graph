@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // Where a graph's nodes and pins are, in the canvas's own units: a node's
 // size from its pins and the width of its words, each pin's point on its
 // edge, what is under a point, and the curve a link draws. Arithmetic only,

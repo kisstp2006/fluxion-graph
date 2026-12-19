@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // The image laid out as fluxion_graph.h says: the header, then strings,
 // imports, functions, slots, variables, constants (16-aligned), code and
 // lines, little-endian.

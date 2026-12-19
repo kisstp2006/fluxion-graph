@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /*
  * The runtime: images loaded and checked, instances, their event handlers
  * and the calls that wait. The interpreter is in fluxion_graph_vm.inl.

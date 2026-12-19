@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // The compiler end to end: an engine API given from C#, a graph built
 // through the model, written and read back as JSON, compiled, loaded into
 // the VM through the scripting host and run - hooks, a loop, a handler, a

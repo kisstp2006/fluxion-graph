@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // The VM as a runtime of a ScriptHost, and graphs on objects: a thin layer
 // over the C core (Code/Core/Graph/fluxion_graph.h).
 using System.Runtime.CompilerServices;

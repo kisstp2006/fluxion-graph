@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // The changes the view makes to a function's graph: links made and taken
 // off, nodes taken out, and what is picked copied as text and put back.
 using System.Numerics;

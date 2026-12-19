@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // The editor's view without a window: frames laid out with Fluxion UI and
 // read back as commands, and the pointer and the keys acting on a graph -
 // links drawn and taken off, nodes picked, moved, boxed and taken out,

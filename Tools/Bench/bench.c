@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* The VM timed: Flux's fib and loop as graphs would compile them, hooks on
  * one instance and on many, engine calls and calls of a graph's own from a
  * loop, an event to many handlers, waits resumed, and an image loaded.

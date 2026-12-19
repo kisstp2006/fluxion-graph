@@ -182,4 +182,4 @@ zig build test-editor -Deditor          # the editor; -- picture.png draws one
 
 ## Licence
 
-`SPDX-License-Identifier: BSD-2-Clause` - see [LICENSE](LICENSE).
+`SPDX-License-Identifier: MIT OR Apache-2.0`, at your option - see [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).

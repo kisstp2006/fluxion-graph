@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // The C3 module: a graph image laid out by hand - one variable, an update
 // hook adding dt to it - loaded through the host and run on an instance.
 // Run with `zig build test-c3 -Dc3c=<path to c3c>`.

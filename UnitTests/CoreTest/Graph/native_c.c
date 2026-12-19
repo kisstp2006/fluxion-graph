@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* The VM from C: a graph written by hand - variables, a hook, a loop, a
  * call of its own, an engine call, an event handled and emitted, a wait -
  * run through the scripting host, reloaded with its variables moved, and

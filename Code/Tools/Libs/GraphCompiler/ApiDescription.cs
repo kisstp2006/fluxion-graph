@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // The engine's scripting API as fx_scripting_api_describe gives it: what a
 // graph may call, handle, emit and be called as, and the types they use.
 using System.Text.Json;

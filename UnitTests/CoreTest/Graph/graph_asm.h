@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* Images by hand, for the tests and the benchmark: what the compiler
  * writes, a section at a time. */
 #ifndef GRAPH_ASM_H

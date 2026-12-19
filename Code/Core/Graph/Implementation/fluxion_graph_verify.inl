@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /*
  * Every instruction checked once, when the image loads, so the VM checks
  * nothing as it runs: an opcode it has, operands that fit the frame or the

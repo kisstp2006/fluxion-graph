@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // What a view of a function's graph keeps from frame to frame: where the
 // canvas is moved to and how near, which nodes are picked, and what the
 // pointer is doing to it. One for each graph open; the graph is the program's.

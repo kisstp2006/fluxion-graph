@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // A graph to the VM's image. A node that runs (a call, a set, a branch) is
 // compiled where the run reaches it, once per way on from it; a pure node
 // (math, a get, a literal) where a value of its is wanted, once per node

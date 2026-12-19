@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // The image format, as fluxion_graph.h lays it out: what the compiler
 // writes and the VM loads.
 using System.Runtime.InteropServices;

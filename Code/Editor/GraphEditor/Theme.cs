@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // How a graph is drawn: a dark canvas, rounded nodes lifted off it by a
 // shadow, each with a header in its category's colour, pins and links in
 // their type's. A program gives its own to match the rest of it.

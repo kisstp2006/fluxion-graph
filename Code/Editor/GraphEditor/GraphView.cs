@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: MIT OR Apache-2.0
 // A function's graph drawn with Fluxion UI, and what the pointer and the
 // keys do to it.
 //
