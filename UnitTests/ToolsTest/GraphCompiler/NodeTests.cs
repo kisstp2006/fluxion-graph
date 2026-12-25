@@ -28,7 +28,7 @@ sealed unsafe partial class SoundTests
         "math.sign float a=-0.5 = -1", "math.sign float a=0 = 0", "math.sign ulong a=18446744073709551615 = 1", "math.sign sbyte a=-3 = -1", "math.sign Point a=[2,-3] = (1,_-1)",
         "math.lerp float a=2 b=4 t=0.25 = 2.5", "math.lerp Point a=[0,2] b=[2,4] t=0.5 = (1,_3)", "math.lerp double a=0 b=1 t=0.1 = 0.1",
         "math.clamp int value=9 low=1 high=5 = 5", "math.clamp float value=-9 low=1 high=5 = 1", "math.clamp Point value=[3,9] low=[4,4] high=[8,8] = (4,_8)",
-        "math.wrap float value=7 low=1 high=5 = 3", "math.wrap float value=-1 low=0 high=5 = 4", "math.wrap float value=3 low=2 high=2 = 2",
+        "math.wrap float value=7 low=1 high=5 = 3", "math.wrap float value=-1 low=0 high=5 = 4", "math.wrap float value=3 low=2 high=2 = 2", "math.wrap float value=7 low=5 high=1 = 3",
         "math.remap float value=5 from_low=0 from_high=10 to_low=100 to_high=200 = 150", "math.remap float value=5 from_low=3 from_high=3 to_low=7 to_high=9 = 7",
         "math.move_towards float value=1 to=5 step=1.5 = 2.5", "math.move_towards float value=1 to=0.5 step=1.5 = 0.5", "math.move_towards Point value=[0,0] to=[6,8] step=5 = (3,_4)",
         "math.move_towards Point value=[1,1] to=[1,1] step=0 = (1,_1)",
@@ -337,6 +337,8 @@ sealed unsafe partial class SoundTests
         kept = DoneBy(g, Times);
         var numbers = Enumerable.Range(0, Times).Select(i => (First: int.Parse(kept[3 * i]), Second: int.Parse(kept[3 * i + 1]), Real: float.Parse(kept[3 * i + 2], CultureInfo.InvariantCulture))).ToList();
         Check(numbers.All(n => n.First == n.Second && n.Real is >= -2 and < 2) && numbers.Select(n => n.First).Distinct().Order().SequenceEqual([3, 4, 5]), "from 3 to 5, each once worked out");
+        number.Set("from", 5).Set("to", 3);
+        Check(DoneBy(g, 200).Where((_, i) => i % 3 == 0).Distinct().Order().SequenceEqual(["3", "4", "5"]), "from the larger one: " + string.Join(" ", world.Kept.Where((_, i) => i % 3 == 0).Distinct()));
         Check(numbers.Max(n => n.Real) > 1.8 && numbers.Min(n => n.Real) < -1.8, "from the one to the other");
     }
 
@@ -424,6 +426,8 @@ sealed unsafe partial class SoundTests
             "out": [ { "name": "body", "type": "run", "loops": true }, { "name": "number", "type": "int" }, { "name": "then", "type": "run" } ] },
           { "kind": "test.given", "title": "Given", "group": "Test", "writer": "given", "of": ["any"], "in": [ { "name": "x" } ],
             "out": [ { "name": "text", "type": "text" }, { "name": "twice", "type": "double" } ] },
+          { "kind": "test.silent", "title": "Silent", "group": "Test", "writer": "silent", "in": [ { "name": "in", "type": "run" } ],
+            "out": [ { "name": "then", "type": "run" }, { "name": "never", "type": "int" }, { "name": "room", "type": "int" } ] },
           { "kind": "test.lost", "title": "Lost", "group": "Test", "writer": "nobody", "in": [ { "name": "in", "type": "run" } ] },
           { "kind": "test.wrong", "title": "Wrong", "group": "Test", "writer": "wrong", "settings": [ { "name": "ways", "type": "ways" } ], "in": [ { "name": "in", "type": "run" } ], "out": [ { "name": "then", "type": "run" } ] }
         ] }
@@ -462,6 +466,23 @@ sealed unsafe partial class SoundTests
             output == "text" ? code.WorkOut("text(x)", null, ("x", code.Input("x"))) : code.WorkOut("x * 2", null, ("x", code.Input("x")));
     }
 
+    /// <summary>One that goes past where it would give what it could, and gives a room it put nothing in.</summary>
+    sealed class Silent : INodeWriter
+    {
+        public string Name => "silent";
+
+        public IEnumerable<NodeWay> Run(NodeCode code)
+        {
+            code.Began();
+            code.Give("room", code.Room(code.Catalog.Api.Int));
+            var past = new NodeLabel();
+            code.JumpIf(code.Constant(code.Catalog.Api.Bool, true), past);
+            code.Give("never", code.Constant(code.Catalog.Api.Int, 7));
+            code.Place(past);
+            yield return "then";
+        }
+    }
+
     /// <summary>Every way a writer can be wrong, by the number of ways set on its node.</summary>
     sealed class Wrong : INodeWriter
     {
@@ -484,7 +505,7 @@ sealed unsafe partial class SoundTests
 
     void PluginNodesTest()
     {
-        var nodes = NodeSet.BuiltIn.With(PluginNodes, new Countdown(), new Given(), new Wrong());
+        var nodes = NodeSet.BuiltIn.With(PluginNodes, new Countdown(), new Given(), new Wrong(), new Silent());
         var g = GraphOf(("three", "float", 3));
         var f = Hook(g, out var last);
         var down = Next(f, ref last, "test.countdown").Set("from", 9).Set("stop_at", 0);
@@ -507,6 +528,13 @@ sealed unsafe partial class SoundTests
         Check(string.Join(" ", DoneBy(g, nodes: nodes)) == "9 8 7 3.5 3.5 7", string.Join(" ", world.Kept));
         down.Values.Clear();
         Check(DoneBy(g, nodes: nodes).Count == 3, "three down, of which none is kept");
+        // The frame is where another call's was, whose values lie there still.
+        var empty = Graph();
+        var h = Hook(empty, out var end);
+        var silent = Next(h, ref end, "test.silent");
+        h.Link(silent, "never", Next(h, ref end, "call", "keep"), "x");
+        h.Link(silent, "room", Next(h, ref end, "call", "keep"), "x");
+        Check(string.Join(" ", DoneBy(empty, 2, nodes: nodes)) == "0 0 0 0", "nothing until it is given: " + string.Join(" ", world.Kept));
         var catalog = new Catalog(world.Api, g, nodes);
         Check(catalog.Entries(f).Single(e => e.Kind == "test.average") is { Category: "Test", Title: "Average", Icon: "star", Words: "mean", Common: true, Doc: "Half way." }, "in the palette");
         Check(!NodeSet.BuiltIn.Kinds.Any(k => k.Kind == "test.average") && Said(GraphCompiler.Compile(g, world.Api)).Contains("does not know: test.average"), "the library's own stay as they were");

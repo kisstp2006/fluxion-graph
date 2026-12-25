@@ -90,7 +90,7 @@ public sealed class NodeCode
     /// node says "waits".</summary>
     public NodeValue? Call(string name, params ReadOnlySpan<NodeValue> given) => function.CallOf(name, given) is { } value ? new(value) : null;
 
-    /// <summary>Room for a value that is written more than once, as in a loop.</summary>
+    /// <summary>Room for a value that is written more than once, as in a loop; it begins empty.</summary>
     public NodeValue Room(string type) => new(function.RoomOf(type));
 
     public void Copy(NodeValue to, NodeValue from) => function.Copy(to.Val, from.Val);

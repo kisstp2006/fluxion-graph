@@ -81,14 +81,23 @@ sealed partial class FunctionCompiler
     internal void Gave(Node n, string pin, Val v)
     {
         if (cat.FindPin(f, n, pin, true) is not { Exec: false } of) throw Error($"it has no output \"{pin}\"");
-        Give(n, pin, of.Type.Length > 0 ? Cast(v, Type(of.Type)) : v);
+        if (of.Type.Length > 0) v = Cast(v, Type(of.Type));
+        Seen(n, pin, v);
+        // Always copied: a writer may give one output in several places, and go past some.
+        if (flow!.IsRead(new(n.Id, pin))) Move(Output(n, pin, v.Type), v);
     }
 
     internal Val ConstantOf(string type, JsonNode? value) => Constant(Type(type), value);
 
     internal Val WorkOut(Formula formula, Dictionary<string, Val> names, string? type) => WorkOut(formula, names, type == null ? null : Type(type));
 
-    internal Val RoomOf(string type) => Alloc(Type(type)) with { Changes = true };
+    internal Val RoomOf(string type)
+    {
+        var t = Type(type);
+        var room = Alloc(t) with { Changes = true };
+        Move(room, new(Constant(new byte[t.Size], t.Alignment), t));
+        return room;
+    }
 
     internal void Copy(Val to, Val from) => Move(to, Cast(from, to.Type));
 

@@ -96,7 +96,7 @@
       "in": [ { "name": "value" }, { "name": "low" }, { "name": "high" } ], "out": [ { "name": "value" } ], "is": "min(max(value, low), high)" },
     { "kind": "math.wrap", "title": "Wrap round", "group": "Math", "icon": "redo", "words": "repeat loop modulo", "doc": "The value brought between these, coming in at one end when it goes out at the other.", "of": ["float"],
       "in": [ { "name": "value" }, { "name": "low" }, { "name": "high", "default": 1 } ], "out": [ { "name": "value" } ],
-      "is": "wide = high - low; over = wide == 0 ? 0 : (value - low) % wide; low + (over < 0 ? over + abs(wide) : over)" },
+      "is": "from = min(low, high); wide = abs(high - low); over = wide == 0 ? 0 : (value - from) % wide; from + (over < 0 ? over + wide : over)" },
     { "kind": "math.remap", "title": "Remap", "group": "Math", "icon": "exchange", "words": "map range scale", "doc": "From its place between two numbers to the same place between two others.", "of": ["float"],
       "in": [ { "name": "value" }, { "name": "from_low" }, { "name": "from_high", "default": 1 }, { "name": "to_low" }, { "name": "to_high", "default": 1 } ], "out": [ { "name": "value" } ],
       "is": "wide = from_high - from_low; wide == 0 ? to_low : to_low + (value - from_low) * (to_high - to_low) / wide" },
@@ -140,7 +140,7 @@
       "is": "from + (to - from) * random()" },
     { "kind": "random.whole", "title": "Random whole number", "group": "Random", "colour": "Math", "icon": "dice", "words": "chance luck dice integer", "doc": "Any whole number from the one to the other, both among them.",
       "in": [ { "name": "in", "type": "run" }, { "name": "from", "type": "int", "default": 1 }, { "name": "to", "type": "int", "default": 6 } ], "out": [ { "name": "then", "type": "run" }, { "name": "value", "type": "int" } ],
-      "is": "from + floor(random() * (double(to) - from + 1))" },
+      "is": "low = min(from, to); low + floor(random() * (double(max(from, to)) - low + 1))" },
 
     { "kind": "compare.eq", "title": "Is the same", "symbol": "==", "group": "Logic", "icon": "equals", "words": "equal ==", "common": true, "of": ["number", "bool", "text", "vector"],
       "in": [ { "name": "a" }, { "name": "b" } ], "out": [ { "name": "value", "type": "bool" } ], "is": "a == b" },

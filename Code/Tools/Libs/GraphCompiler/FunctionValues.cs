@@ -339,7 +339,9 @@ sealed partial class FunctionCompiler
     {
         var output = new End(n.Id, pin);
         if (outputs.TryGetValue(output, out var v)) return v;
-        v = flow!.MayBeReadUnset(output) ? new(Constant(new byte[t.Size], t.Alignment, shared: false), t) : Alloc(t);
+        // What a writer leaves out, on one of its ways or on all, nobody knows.
+        bool isByWriter = cat.Nodes.Find(n.Kind) is { Formula: null, Writer: not NodeKind.OfCompiler };
+        v = isByWriter || flow!.MayBeReadUnset(output) ? new(Constant(new byte[t.Size], t.Alignment, shared: false), t) : Alloc(t);
         return outputs[output] = v with { Changes = true };
     }
 
