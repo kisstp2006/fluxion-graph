@@ -195,8 +195,8 @@ static void test_run(void) {
     FX_CHECK(fx_scripting_host_has_hook(host, m, update_hook));
 
     fx_graph_instance *inst, *other;
-    OK(fx_graph_instance_create(rt, m, 77, &inst));
-    OK(fx_graph_instance_create(rt, m, 78, &other));
+    OK(fx_graph_instance_create(rt, m, 77, NULL, &inst));
+    OK(fx_graph_instance_create(rt, m, 78, NULL, &other));
     FX_CHECK(var_f(inst, "speed") == 2 && var_i(inst, "count") == 0);
 
     /* The hook, traced. */
@@ -253,8 +253,8 @@ static void test_run(void) {
     int32_t before = var_i(inst, "count");
     OK(call(m, inst, "waiter", NULL, NULL));
     FX_CHECK(var_i(inst, "count") == before + 1 && fx_graph_waiting(rt) == 1);
-    FX_CHECK(fx_graph_tick(rt, 0.25) == 0 && fx_graph_waiting(rt) == 1);
-    FX_CHECK(fx_graph_tick(rt, 0.3) == 1 && var_i(inst, "count") == before + 11 && fx_graph_waiting(rt) == 0);
+    FX_CHECK(fx_graph_tick(rt, NULL, 0.25, NULL, NULL) == 0 && fx_graph_waiting(rt) == 1);
+    FX_CHECK(fx_graph_tick(rt, NULL, 0.3, NULL, NULL) == 1 && var_i(inst, "count") == before + 11 && fx_graph_waiting(rt) == 0);
 
     /* An instance of another module is refused. */
     image = mover(false, false, &len);
@@ -417,8 +417,8 @@ static void test_text(void) {
     OK(fx_scripting_host_load(host, S("res://texts.fxgb"), image, len, &m));
     free(image);
     fx_graph_instance *inst, *other;
-    OK(fx_graph_instance_create(rt, m, 1, &inst));
-    OK(fx_graph_instance_create(rt, m, 2, &other));
+    OK(fx_graph_instance_create(rt, m, 1, NULL, &inst));
+    OK(fx_graph_instance_create(rt, m, 2, NULL, &other));
     FX_CHECK(text_is(var_text(inst, "greeting"), "hello") && fx_graph_instance_at_initial(inst, S("greeting")));
     fx_reflect_value v;
     FX_REQUIRE(fx_graph_instance_variable(inst, S("tag"), &v));
@@ -447,7 +447,7 @@ static void test_text(void) {
     OK(call(m, inst, "later", args, NULL));
     memset(given, 'x', 7);
     for (int i = 0; i < 3; i++) OK(call(m, other, "pair", NULL, &r));
-    FX_CHECK(fx_graph_tick(rt, 1) == 1 && text_is(var_text(inst, "greeting"), "waiting"));
+    FX_CHECK(fx_graph_tick(rt, NULL, 1, NULL, NULL) == 1 && text_is(var_text(inst, "greeting"), "waiting"));
 
     /* Set from outside, the value's text copied; then back to its initial. */
     fx_reflect_str again = {"hello", 5};

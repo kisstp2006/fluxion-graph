@@ -11,6 +11,8 @@
  *                 found in the scripting API by name and type, every
  *                 instruction checked once - runs their hooks and event
  *                 handlers, and resumes those that wait.
+ *   a clock       the time the waits of some instances are counted by: a
+ *                 host with several worlds gives each its own.
  *   an instance   a graph on an object: its variables, the value SELF
  *                 gives (an entity's handle), its event subscriptions; it
  *                 outlives a reload, its variables carried over by name.
@@ -44,7 +46,7 @@ extern "C" {
 #endif
 
 /* Changes whenever a declaration below does. */
-#define FX_GRAPH_ABI_VERSION 2
+#define FX_GRAPH_ABI_VERSION 3
 FX_GRAPH_API uint32_t fx_graph_abi_version(void);
 
 /* ------------------------------------------------------------------ the image */
@@ -164,6 +166,14 @@ typedef struct fx_graph_line {
  *   CALLG function, F result|NONE, N argc, F arg...
  *   EMIT import, F payload|NONE   RET F result|NONE
  *   WAIT F seconds (F32)          NODE id: tells the trace, nothing else
+ *   AWAIT import, F result|NONE, N argc, F arg...
+ *                                 as CALL, of a function that may take time:
+ *                                 goes on at once if it is done when it
+ *                                 returns, else a tick after fx_graph_finish
+ *   HEAR import, F seconds|NONE, F came, F payload|NONE
+ *                                 waits for an event its instance hears, for
+ *                                 so long at most: came (B) says whether it
+ *                                 did; if not, the payload is all zero
  *   op_T F dst, F a, F b          the binary ones: ADD..LE, MOD, AND, OR, XOR
  *   op_T F dst, F a               NEG, ABS..CEIL, NOT, the conversions A_B
  *   Vop F dst, F a, F b, N        VADD..VDIV, VSCALE (b one F32), VDOT (dst F32)
@@ -201,7 +211,8 @@ typedef struct fx_graph_line {
     X(NOT_B, 2) X(AND_B, 3) X(OR_B, 3) X(XOR_B, 3) \
     X(I32_I64, 2) X(I32_F32, 2) X(I32_F64, 2) X(I64_I32, 2) X(I64_F32, 2) X(I64_F64, 2) \
     X(F32_I32, 2) X(F32_I64, 2) X(F32_F64, 2) X(F64_I32, 2) X(F64_I64, 2) X(F64_F32, 2) X(B_I32, 2) X(I32_B, 2) \
-    X(VADD, 4) X(VSUB, 4) X(VMUL, 4) X(VDIV, 4) X(VSCALE, 4) X(VDOT, 4) X(VNEG, 3) X(VLEN, 3)     X(TEXT, 3) X(IN_TEXT, 2) X(OUT_TEXT, 2)
+    X(VADD, 4) X(VSUB, 4) X(VMUL, 4) X(VDIV, 4) X(VSCALE, 4) X(VDOT, 4) X(VNEG, 3) X(VLEN, 3) \
+    X(TEXT, 3) X(IN_TEXT, 2) X(OUT_TEXT, 2) X(AWAIT, 3) X(HEAR, 4)
 
 typedef enum fx_graph_op {
 #define FX_GRAPH_OP_ENUM(name, operands) FX_GRAPH_OP_##name,
@@ -225,12 +236,15 @@ typedef enum fx_graph_error {
     FX_GRAPH_ERROR_OUT_OF_MEMORY = 4,
     /* Calls nested deeper than a thread's graph stack (1 MiB) holds. */
     FX_GRAPH_ERROR_STACK = 5,
+    /* What a call waited for failed: fx_graph_fail says why. */
+    FX_GRAPH_ERROR_FAILED = 6,
 } fx_graph_error;
 
 /* ------------------------------------------------------------------ the runtime */
 
 typedef struct fx_graph_runtime fx_graph_runtime;
 typedef struct fx_graph_instance fx_graph_instance;
+typedef struct fx_graph_clock fx_graph_clock;
 
 /* A NODE instruction ran: an editor lights the node. */
 typedef void (*fx_graph_trace_fn)(void *context, fx_scripting_module module, uint32_t function, uint32_t node);
@@ -257,20 +271,20 @@ FX_GRAPH_API uint32_t fx_graph_runtime_id(const fx_graph_runtime *runtime);
 FX_GRAPH_API void fx_graph_set_trace(fx_graph_runtime *runtime, fx_graph_trace_fn trace, void *context);
 FX_GRAPH_API void fx_graph_set_budget(fx_graph_runtime *runtime, uint32_t budget);
 
-/* Time passes: the calls that waited it out go on. How many did. */
-FX_GRAPH_API size_t fx_graph_tick(fx_graph_runtime *runtime, double seconds);
-/* How many calls are waiting. */
-FX_GRAPH_API size_t fx_graph_waiting(const fx_graph_runtime *runtime);
-
 /* A graph on an object: its variables at their initial values, and its
  * event handlers subscribed. self is what SELF gives it: an entity's
- * handle, or 0. The module may be one whose load failed: it gets its
- * variables when a reload works. */
+ * handle, or 0. clock counts its waits: NULL for the runtime's own. The
+ * module may be one whose load failed: it gets its variables when a reload
+ * works. */
 FX_GRAPH_API fx_scripting_status fx_graph_instance_create(fx_graph_runtime *runtime, fx_scripting_module module, uint64_t self,
-                                                          fx_graph_instance **out);
-/* Its subscriptions and waiting calls go with it. */
+                                                          fx_graph_clock *clock, fx_graph_instance **out);
+/* Its subscriptions and waiting calls go with it. A graph may do so to the
+ * instance it runs on, through an engine function: the call runs on to its
+ * end, or to where it would wait. */
 FX_GRAPH_API void fx_graph_instance_destroy(fx_graph_instance *instance);
 FX_GRAPH_API fx_scripting_module fx_graph_instance_module(const fx_graph_instance *instance);
+/* What the host knows it by, told to fx_graph_may_run_fn: NULL until set. */
+FX_GRAPH_API void fx_graph_instance_set_tag(fx_graph_instance *instance, void *tag);
 /* Its variables: as the image lays them out, until the next reload. Their
  * text is read here, and written only by fx_graph_instance_set. */
 FX_GRAPH_API void *fx_graph_instance_memory(const fx_graph_instance *instance);
@@ -282,6 +296,83 @@ FX_GRAPH_API fx_scripting_status fx_graph_instance_set(fx_graph_instance *instan
 /* Whether a variable holds its initial value: its text by what it says.
  * False if there is no variable by that name. */
 FX_GRAPH_API bool fx_graph_instance_at_initial(const fx_graph_instance *instance, const char *name, size_t len);
+
+/* ------------------------------------------------------------------ waiting
+ *
+ * A call that waits belongs to its instance: it goes when the instance or
+ * its code does, and counts the seconds of the instance's clock while the
+ * instance may run. It goes on inside fx_graph_tick and nowhere else, those
+ * that go on in the order they began waiting; one that waits again there
+ * waits for a later tick, if only for 0 seconds.
+ */
+
+/* Instances still on a clock that is destroyed are on the runtime's own
+ * from then; the calls that wait by it end. */
+FX_GRAPH_API fx_scripting_status fx_graph_clock_create(fx_graph_runtime *runtime, fx_graph_clock **out);
+FX_GRAPH_API void fx_graph_clock_destroy(fx_graph_clock *clock);
+
+/* Whether an instance with a call that waits may run now. If not, the wait
+ * stands still: neither its time passes nor does it go on. It only answers:
+ * it makes and destroys nothing. */
+typedef bool (*fx_graph_may_run_fn)(void *context, fx_graph_instance *instance, void *tag);
+
+/* Time passes for a clock, NULL for the runtime's own: the calls that
+ * waited it out, and those whose event or function came, go on. How many
+ * did. may_run may be NULL: every instance may. A clock ticked by a call its
+ * own tick lets go on does nothing. */
+FX_GRAPH_API size_t fx_graph_tick(fx_graph_runtime *runtime, fx_graph_clock *clock, double seconds, fx_graph_may_run_fn may_run,
+                                  void *context);
+/* A frame begins. For a host that runs graphs in a frame before it ticks:
+ * what begins to wait from here on is passed over by the frame's first tick,
+ * so a wait of 0 seconds comes back in the next frame and no wait is a frame
+ * short. A clock never told so counts every wait at each tick. */
+FX_GRAPH_API void fx_graph_begin_frame(fx_graph_runtime *runtime, fx_graph_clock *clock);
+/* How many calls are waiting, by any clock. */
+FX_GRAPH_API size_t fx_graph_waiting(const fx_graph_runtime *runtime);
+
+/* For an engine function that takes time, inside the call a graph makes of
+ * it (AWAIT): the number to finish it by, once it is done. It returns then
+ * without writing its result. 0 when no graph can wait for it: it was
+ * called by something else, or by a CALL. */
+FX_GRAPH_API uint64_t fx_graph_later(fx_graph_runtime *runtime);
+/* It is done, its result laid out as the function's (copied, its text too;
+ * NULL: all zero): the call goes on at the next tick, or at once when the
+ * function has not returned yet. Or it failed: the call ends with an error
+ * at its node. False, and nothing done, when the call is gone or the number
+ * was used. On the runtime's thread, as everything here. */
+FX_GRAPH_API bool fx_graph_finish(fx_graph_runtime *runtime, uint64_t number, const void *result);
+FX_GRAPH_API bool fx_graph_fail(fx_graph_runtime *runtime, uint64_t number, const char *message, size_t len);
+
+/* An event for this instance alone: its calls that wait for it (HEAR) have
+ * their event, the payload copied. How many. The host's events do so by
+ * themselves; this is for a host whose objects have messages of their own.
+ * Tell it before the handlers, so that a handler that waits for the next
+ * one does not get this one again. */
+FX_GRAPH_API size_t fx_graph_instance_hear(fx_graph_instance *instance, uint32_t event, const void *payload);
+/* Whether the module's code waits for the event of an import of its image. */
+FX_GRAPH_API bool fx_graph_module_hears(const fx_graph_runtime *runtime, fx_scripting_module module, uint32_t import);
+
+/* How a call stands, or ended. */
+typedef enum fx_graph_outcome {
+    FX_GRAPH_RETURNED = 0,
+    /* It waits: its result comes later. */
+    FX_GRAPH_WAITS = 1,
+    FX_GRAPH_RAISED = 2,
+    /* Its instance, its code or its clock went while it waited. */
+    FX_GRAPH_CANCELLED = 3,
+} fx_graph_outcome;
+
+/* A call that waited has ended: result is its function's when it RETURNED,
+ * to be read now, else NULL. An error was reported to the host. For one that
+ * is CANCELLED it only takes note: it calls no graph and destroys nothing. */
+typedef void (*fx_graph_ended_fn)(void *context, fx_graph_outcome how, const void *result);
+
+/* An entry the host gave (fx_scripting_host_entry), called for who wants its
+ * result though it waits: ended is told once if this says WAITS, else never.
+ * What a call gives that waits is all zero in result, here and through the
+ * host. RAISED: the error is fx_scripting_take_error's. ended may be NULL. */
+FX_GRAPH_API fx_graph_outcome fx_graph_call(fx_graph_instance *instance, const fx_scripting_entry *entry, void *const *args, void *result,
+                                            fx_graph_ended_fn ended, void *context);
 
 /* The module's image as loaded: its header and sections; NULL if it has no
  * code or is no graph's. */

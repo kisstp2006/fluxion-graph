@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /*
- * The runtime: images loaded and checked, instances, their event handlers
- * and the calls that wait. The interpreter is in fluxion_graph_vm.inl.
+ * The runtime: images loaded and checked, instances and their event
+ * handlers. The interpreter is in fluxion_graph_vm.inl, the calls that wait
+ * in fluxion_graph_waits.inl.
  */
 #include "fluxion_graph.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -19,6 +21,9 @@ uint32_t fx_graph_abi_version(void) { return FX_GRAPH_ABI_VERSION; }
 #define MAX_ARGS 32u
 
 /* ------------------------------------------------------------------ helpers */
+
+/* A literal and its length. */
+#define S(s) s, sizeof(s) - 1
 
 /* Memory aligned to 16 bytes, whatever malloc gives. */
 static void *aalloc(size_t size) {
@@ -61,6 +66,7 @@ static bool same(const char *a, size_t alen, const char *b, size_t blen) { retur
 
 typedef struct unit unit;
 typedef struct fiber fiber;
+typedef struct open_call open_call;
 
 /* What an entry's context and a listener's are: which function of which unit. */
 typedef struct entry {
@@ -68,11 +74,15 @@ typedef struct entry {
     uint32_t function;
 } entry;
 
+/* What an import is found as: a function's call, or an event some code waits
+ * for. */
 typedef struct callee {
     fx_reflect_invoke_fn invoke;
     void *context;
-    /* Its result's text, in the unit's texts. */
-    uint32_t text_first, text_count;
+    /* The text of its result, or of what the event carries, in the unit's
+     * texts; and how many bytes that is. */
+    uint32_t text_first, text_count, size;
+    bool heard;
 } callee;
 
 /* Some of the unit's texts. */
@@ -109,6 +119,7 @@ struct unit {
 
 typedef struct listener {
     fx_graph_instance *inst;
+    /* The handler, or FX_GRAPH_NONE: the calls that wait hear it. */
     uint32_t function;
 } listener;
 
@@ -118,6 +129,12 @@ struct fx_graph_instance {
     unit *u;
     uint8_t *memory;
     uint64_t self;
+    void *tag;
+    /* NULL once it is destroyed: while a graph runs, which may be its own, it
+     * is freed later. */
+    fx_graph_clock *clock;
+    /* Its calls that wait, the newest first. */
+    fiber *waits;
     listener *listeners;
     fx_scripting_subscription *subs;
     uint32_t sub_count;
@@ -126,18 +143,69 @@ struct fx_graph_instance {
 
 typedef struct text_chunk text_chunk;
 
+/* What a call waits for. */
+typedef enum wait_kind { WAIT_FOR_TIME, WAIT_FOR_EVENT, WAIT_FOR_FUNCTION } wait_kind;
+
 /* A call that waits: its frames, copied off the stack, and the text they
- * may point at. */
+ * may point at. What each wait needs first, what few do after it. */
 struct fiber {
     unit *u;
     fx_graph_instance *inst;
+    /* In its instance's list: the one that began next, and the one before
+     * it. That one is also the next in a list of those let go of. */
+    fiber *newer, *next;
     uint8_t *frames;
     uint32_t size, capacity, frame, pc;
+    /* Its place in its clock's line. */
+    uint32_t place;
+    uint32_t text_count;
+    wait_kind kind;
+    /* What it waits for came. */
+    bool came;
+    uint32_t text_capacity;
     text_chunk **texts;
-    uint32_t text_count, text_capacity;
-    double wake;
-    fiber *next;
+    uint32_t import, came_at, given_at;
+    /* What came with it, if it gave anything. */
+    uint8_t *given;
+    uint64_t number;
+    fx_graph_ended_fn ended;
+    void *ended_context;
 };
+
+/* A place in a clock's line: kept apart from the call, so a tick that lets
+ * none go on reads the line alone. */
+typedef struct waiting {
+    /* NULL: a gap. */
+    fiber *call;
+    fx_graph_instance *inst;
+    /* Left to wait. */
+    double seconds;
+    /* The clock's, when it began. */
+    uint32_t frame;
+    /* It may be over before its seconds are: the call knows. */
+    bool listens;
+} waiting;
+
+struct fx_graph_clock {
+    fx_graph_runtime *rt;
+    /* In the order they began waiting. */
+    waiting *line;
+    uint32_t count, capacity, gaps;
+    uint32_t frame;
+    /* A frame begun and not ticked yet. */
+    bool frame_begun;
+    bool ticking, gone;
+    fx_graph_clock *next;
+};
+
+/* A number an engine function that takes time is finished by: its place
+ * here, and how often the place was used before. */
+typedef struct later {
+    uint32_t generation, next_free;
+    bool taken;
+    /* NULL while the function has not returned. */
+    fiber *call;
+} later;
 
 struct fx_graph_runtime {
     fx_scripting_host *host;
@@ -146,15 +214,23 @@ struct fx_graph_runtime {
     uint64_t budget;
     fx_graph_trace_fn trace;
     void *trace_context;
-    double now;
     fx_graph_instance *instances;
-    fiber **fibers;
-    uint32_t fiber_count, fiber_capacity;
-    /* The ones a tick is resuming: an instance destroyed meanwhile drops its own. */
-    fiber **due;
-    uint32_t due_count, due_capacity;
+    /* Those destroyed while a graph ran. */
+    fx_graph_instance *gone;
+    /* The runtime's own, and the host's. */
+    fx_graph_clock clock, *clocks;
+    size_t waiting;
+    /* The call that began to wait last. */
+    fiber *suspended;
+    /* What the function called last is to be finished by. */
+    uint64_t begun;
     /* Fibers done with, their frames kept for the next wait. */
     fiber *spare;
+    later *laters;
+    uint32_t later_count, later_capacity;
+    /* The first free one, counted from 1; 0 for none. */
+    uint32_t free_later;
+    open_call *open;
     char *name;
     char **extensions;
     size_t extension_count;
@@ -278,13 +354,17 @@ uint32_t fx_graph_node_at(const fx_graph_header *image, uint32_t function, uint3
 }
 
 /* The VM raising, where: the module's file and the node as the line. */
-static void raise_at_node(unit *u, uint32_t function, uint32_t pc, int32_t code, const char *message) {
+static FX_NOINLINE void raise_text(unit *u, uint32_t function, uint32_t pc, int32_t code, const char *message, size_t len) {
     uint32_t node = fx_graph_node_at(u->h, function, pc);
-    fx_scripting_raise_at(code, u->path, u->path_len, node == FX_GRAPH_NONE ? 0 : node, 0, message, strlen(message));
+    fx_scripting_raise_at(code, u->path, u->path_len, node == FX_GRAPH_NONE ? 0 : node, 0, message, len);
+}
+
+static FX_NOINLINE void raise_at_node(unit *u, uint32_t function, uint32_t pc, int32_t code, const char *message) {
+    raise_text(u, function, pc, code, message, strlen(message));
 }
 
 /* An engine function raised: say which node called it, if it did not say where. */
-static void locate_raise(unit *u, uint32_t function, uint32_t pc) {
+static FX_NOINLINE void locate_raise(unit *u, uint32_t function, uint32_t pc) {
     fx_scripting_error e;
     if (!fx_scripting_take_error(&e)) return;
     if (e.file.len) {
@@ -315,8 +395,9 @@ static vm_stack *thread_stack(void) {
     return st;
 }
 
-static fx_scripting_status suspend(unit *u, fx_graph_instance *inst, const uint8_t *base, uint32_t fo, uint32_t pc, uint32_t size,
-                                   float seconds);
+/* The rare instructions, kept out of the interpreter's function: it is the slower the more it holds. */
+static FX_NOINLINE fx_graph_outcome suspend(unit *u, fx_graph_instance *inst, const uint8_t *base, uint32_t fo, const uint32_t *ip, uint64_t number);
+static FX_NOINLINE fx_graph_outcome begin_call(unit *u, vm_stack *st, uint8_t *base, uint32_t fo, const uint32_t *ip);
 static FX_NOINLINE bool assign_variable(const unit *u, uint32_t i, uint8_t *memory, const uint8_t *value);
 
 #include "fluxion_graph_vm.inl"
@@ -324,17 +405,17 @@ static FX_NOINLINE bool assign_variable(const unit *u, uint32_t i, uint8_t *memo
 /* ------------------------------------------------------------------ calls */
 
 /* function of u on inst, from its first instruction. */
-static FX_ALWAYS_INLINE fx_scripting_status run(unit *u, fx_graph_instance *inst, uint32_t function, void *const *args, void *result) {
+static FX_ALWAYS_INLINE fx_graph_outcome run(unit *u, fx_graph_instance *inst, uint32_t function, void *const *args, void *result) {
     vm_stack *st = thread_stack();
     if (FX_UNLIKELY(!st)) {
         raise_at_node(u, function, 0, FX_GRAPH_ERROR_OUT_OF_MEMORY, "no memory for the graph stack");
-        return FX_SCRIPTING_RAISED;
+        return FX_GRAPH_RAISED;
     }
     const fx_graph_function *fn = &u->fns[function];
     size_t before = st->top, rb = (before + 15) & ~(size_t)15;
     if (FX_UNLIKELY(rb + sizeof(frame_head) + fn->frame_size > STACK_SIZE)) {
         raise_at_node(u, function, 0, FX_GRAPH_ERROR_STACK, "the graph stack is full");
-        return FX_SCRIPTING_RAISED;
+        return FX_GRAPH_RAISED;
     }
     if (FX_UNLIKELY(!before && (st->used | st->held_count))) forget_text(st);
     uint8_t *base = st->base + rb;
@@ -347,54 +428,13 @@ static FX_ALWAYS_INLINE fx_scripting_status run(unit *u, fx_graph_instance *inst
     const text_span t = u->fn_texts[function];
     if (FX_UNLIKELY(t.count) && !keep_texts(st, f, u->texts + t.first, t.count, 0)) {
         raise_at_node(u, function, 0, FX_GRAPH_ERROR_OUT_OF_MEMORY, "no memory for the text a call is given");
-        return FX_SCRIPTING_RAISED;
+        return FX_GRAPH_RAISED;
     }
-    fx_scripting_status s = execute(st, u, inst, base, 0, 0, result);
+    fx_graph_outcome how = execute(st, u, inst, base, 0, 0, result);
     st->top = before;
-    return s;
-}
-
-/* A call waits: its frames, base .. base + size, copied off the stack into
- * a fiber, one let go of before if there is one. */
-static fx_scripting_status suspend(unit *u, fx_graph_instance *inst, const uint8_t *base, uint32_t fo, uint32_t pc, uint32_t size,
-                                   float seconds) {
-    fx_graph_runtime *rt = u->rt;
-    fiber *w = rt->spare;
-    if (w) rt->spare = w->next;
-    else if ((w = calloc(1, sizeof *w))) w->frames = NULL, w->capacity = 0;
-    if (w && w->capacity < size) {
-        afree(w->frames);
-        w->capacity = (size + 255) & ~255u;
-        if (!(w->frames = aalloc(w->capacity))) w->capacity = 0;
-    }
-    vm_stack *st = &stack;
-    uint32_t held = st->held_count + (st->fill != NULL);
-    if (!w || !w->frames || (held && !reserve((void **)&w->texts, &w->text_capacity, held, sizeof *w->texts)) ||
-        !grow((void **)&rt->fibers, &rt->fiber_capacity, rt->fiber_count, sizeof *rt->fibers)) {
-        if (w) afree(w->frames), free(w->texts), free(w);
-        raise_at_node(u, ((const frame_head *)(base + fo))->function, pc, FX_GRAPH_ERROR_OUT_OF_MEMORY, "no memory to wait");
-        return FX_SCRIPTING_RAISED;
-    }
-    for (uint32_t i = 0; i < st->held_count; i++) st->held[i]->holders++, w->texts[i] = st->held[i];
-    if (st->fill) st->fill->holders++, w->texts[st->held_count] = st->fill;
-    w->text_count = held;
-    memcpy(w->frames, base, size);
-    w->u = u;
-    w->inst = inst;
-    w->size = size;
-    w->frame = fo;
-    w->pc = pc;
-    w->wake = rt->now + (seconds > 0 ? seconds : 0);
-    rt->fibers[rt->fiber_count++] = w;
-    return FX_SCRIPTING_OK;
-}
-
-/* Kept for the next wait, its text let go of. */
-static void drop_fiber(fx_graph_runtime *rt, fiber *w) {
-    for (uint32_t i = 0; i < w->text_count; i++) release_chunk(w->texts[i]);
-    w->text_count = 0;
-    w->next = rt->spare;
-    rt->spare = w;
+    /* What it gives comes too late for who called it: nothing rather than what was there. */
+    if (FX_UNLIKELY(how == FX_GRAPH_WAITS || how == FX_GRAPH_CANCELLED) && result) memset(result, 0, fn->result_size);
+    return how;
 }
 
 /* The host calls a hook, or an entry it was given. */
@@ -409,62 +449,22 @@ static void call_entry(void *context, void *instance, void *const *args, void *r
 }
 
 static void on_event(void *context, uint32_t event, const void *payload) {
-    (void)event;
     const listener *l = context;
     fx_graph_instance *inst = l->inst;
     if (!inst->u) return;
+    if (l->function == FX_GRAPH_NONE) {
+        fx_graph_instance_hear(inst, event, payload);
+        return;
+    }
     const void *args[1] = {payload};
-    if (run(inst->u, inst, l->function, (void *const *)args, NULL) == FX_SCRIPTING_RAISED) report_raise(inst->rt, inst->module);
+    if (run(inst->u, inst, l->function, (void *const *)args, NULL) == FX_GRAPH_RAISED) report_raise(inst->rt, inst->module);
 }
 
-size_t fx_graph_tick(fx_graph_runtime *rt, double seconds) {
-    rt->now += seconds;
-    vm_stack *st = thread_stack();
-    if (!st || !rt->fiber_count) return 0;
-    /* The due ones out, in the order they began waiting; the rest kept. */
-    if (rt->due_capacity < rt->fiber_count) {
-        fiber **list = realloc(rt->due, sizeof *list * rt->fiber_count);
-        if (!list) return 0;
-        rt->due = list;
-        rt->due_capacity = rt->fiber_count;
-    }
-    uint32_t kept = 0, due = 0;
-    for (uint32_t i = 0; i < rt->fiber_count; i++) {
-        fiber *w = rt->fibers[i];
-        if (w->wake <= rt->now) rt->due[due++] = w;
-        else rt->fibers[kept++] = w;
-    }
-    rt->fiber_count = kept;
-    rt->due_count = due;
-    size_t resumed = 0, before = st->top, rb = (before + 15) & ~(size_t)15;
-    for (uint32_t i = 0; i < due; i++) {
-        fiber *w = rt->due[i];
-        fx_graph_instance *inst = w->inst;
-        if (inst && inst->u == w->u && rb + w->size <= STACK_SIZE) {
-            if (!before && (st->used | st->held_count)) forget_text(st);
-            /* Its text the thread's now, which a wait again holds as well. */
-            if (!w->text_count || reserve((void **)&st->held, &st->held_capacity, st->held_count + w->text_count, sizeof *st->held)) {
-                for (uint32_t k = 0; k < w->text_count; k++) st->held[st->held_count++] = w->texts[k];
-                w->text_count = 0;
-                uint8_t *base = st->base + rb;
-                memcpy(base, w->frames, w->size);
-                if (execute(st, w->u, inst, base, w->frame, w->pc, NULL) == FX_SCRIPTING_RAISED) report_raise(rt, inst->module);
-                st->top = before;
-            } else {
-                raise_at_node(w->u, ((const frame_head *)(w->frames + w->frame))->function, w->pc, FX_GRAPH_ERROR_OUT_OF_MEMORY,
-                              "no memory to go on after a wait");
-                report_raise(rt, inst->module);
-            }
-            resumed++;
-        }
-        rt->due[i] = NULL;
-        drop_fiber(rt, w);
-    }
-    rt->due_count = 0;
-    return resumed;
-}
+/* The instances destroyed while a graph ran: those of u, which goes, or NULL
+ * for all, when no graph runs. */
+static void free_gone(fx_graph_runtime *rt, const unit *u);
 
-size_t fx_graph_waiting(const fx_graph_runtime *rt) { return rt->fiber_count; }
+#include "fluxion_graph_waits.inl"
 
 /* ------------------------------------------------------------------ checking an image */
 
@@ -593,7 +593,8 @@ static bool resolve_imports(checker *c) {
             types[MAX_ARGS] = fx_reflect_type_result(f->method.type);
             uint32_t first = u->text_count;
             if (types[MAX_ARGS] && !text_places(c, types[MAX_ARGS], 0)) return false;
-            u->calls[i] = (callee){f->method.invoke, f->method.context, first, u->text_count - first};
+            u->calls[i] = (callee){f->method.invoke, f->method.context, first, u->text_count - first,
+                                   types[MAX_ARGS] ? (uint32_t)fx_reflect_type_size(types[MAX_ARGS]) : 0, false};
         } else if (im->kind == FX_GRAPH_IMPORT_EVENT) {
             uint32_t id = fx_scripting_api_event(c->api, name, im->name.len);
             if (id == FX_SCRIPTING_NONE) return fail(c, "it uses an event the engine does not have");
@@ -723,8 +724,9 @@ static void free_unit(unit *u) {
 
 /* ------------------------------------------------------------------ the runtime's functions for the host */
 
-static void say(fx_graph_runtime *rt, fx_scripting_module module, fx_reflect_str path, uint32_t line, const char *why) {
-    fx_scripting_diagnostic d = {FX_SCRIPTING_ERROR, line, 0, path, {why, strlen(why)}, 0};
+static void say(fx_graph_runtime *rt, fx_scripting_severity severity, fx_scripting_module module, fx_reflect_str path, uint32_t line,
+                const char *why) {
+    fx_scripting_diagnostic d = {severity, line, 0, path, {why, strlen(why)}, 0};
     fx_scripting_report(rt->host, module, &d);
 }
 
@@ -733,13 +735,13 @@ static bool rt_load(void *context, fx_scripting_host *host, fx_scripting_module 
     fx_graph_runtime *rt = context;
     const fx_graph_header *peek = source;
     if (len < sizeof(fx_graph_header) || peek->magic != FX_GRAPH_MAGIC)
-        return say(rt, module, path, 0, "not a compiled graph"), false;
-    if (peek->format != FX_GRAPH_FORMAT) return say(rt, module, path, 0, "a graph compiled for another version of the VM"), false;
-    if (peek->size != len) return say(rt, module, path, 0, "a graph image cut short"), false;
+        return say(rt, FX_SCRIPTING_ERROR, module, path, 0, "not a compiled graph"), false;
+    if (peek->format != FX_GRAPH_FORMAT) return say(rt, FX_SCRIPTING_ERROR, module, path, 0, "a graph compiled for another version of the VM"), false;
+    if (peek->size != len) return say(rt, FX_SCRIPTING_ERROR, module, path, 0, "a graph image cut short"), false;
     unit *u = calloc(1, sizeof *u);
     if (!u || !(u->bytes = aalloc(len)) || !(u->path = malloc(path.len + 1))) {
         free_unit(u);
-        return say(rt, module, path, 0, "out of memory"), false;
+        return say(rt, FX_SCRIPTING_ERROR, module, path, 0, "out of memory"), false;
     }
     memcpy(u->bytes, source, len);
     memcpy(u->path, path.ptr, path.len);
@@ -771,7 +773,7 @@ static bool rt_load(void *context, fx_scripting_host *host, fx_scripting_module 
     free(c.import_params);
     if (!ok) {
         uint32_t node = c.pc != FX_GRAPH_NONE ? fx_graph_node_at(u->h, c.function, c.pc) : FX_GRAPH_NONE;
-        say(rt, module, path, node == FX_GRAPH_NONE ? 0 : node, c.why);
+        say(rt, FX_SCRIPTING_ERROR, module, path, node == FX_GRAPH_NONE ? 0 : node, c.why);
         free_unit(u);
         return false;
     }
@@ -800,25 +802,32 @@ static void unsubscribe_all(fx_graph_instance *inst) {
     inst->sub_count = 0;
 }
 
-/* Waiting calls of an instance, or of a unit, go. */
-static void cancel(fx_graph_runtime *rt, const fx_graph_instance *inst, const unit *u) {
-    uint32_t kept = 0;
-    for (uint32_t i = 0; i < rt->fiber_count; i++) {
-        fiber *w = rt->fibers[i];
-        if ((inst && w->inst == inst) || (u && w->u == u)) drop_fiber(rt, w);
-        else rt->fibers[kept++] = w;
+/* An instance out of use: its variables, and itself. */
+static void free_instance(fx_graph_instance *inst) {
+    if (inst->u) free_variables(inst->u, inst->memory);
+    afree(inst->memory);
+    free(inst);
+}
+
+static void free_gone(fx_graph_runtime *rt, const unit *u) {
+    for (fx_graph_instance **at = &rt->gone, *inst; (inst = *at) != NULL;) {
+        if (u && inst->u != u) {
+            at = &inst->next;
+            continue;
+        }
+        *at = inst->next;
+        free_instance(inst);
     }
-    rt->fiber_count = kept;
-    for (uint32_t i = 0; i < rt->due_count; i++)
-        if (rt->due[i] && ((inst && rt->due[i]->inst == inst) || (u && rt->due[i]->u == u))) rt->due[i]->inst = NULL;
 }
 
 static void rt_unload(void *context, void *unit_) {
     fx_graph_runtime *rt = context;
     unit *u = unit_;
-    cancel(rt, NULL, u);
+    fiber *cut = NULL;
+    free_gone(rt, u);
     for (fx_graph_instance *inst = rt->instances; inst; inst = inst->next)
         if (inst->u == u) {
+            cut = cut_off(inst, cut);
             unsubscribe_all(inst);
             free_variables(u, inst->memory);
             afree(inst->memory);
@@ -826,6 +835,7 @@ static void rt_unload(void *context, void *unit_) {
             inst->u = NULL;
         }
     free_unit(u);
+    end_all(rt, cut);
 }
 
 static bool rt_find(void *context, void *unit_, fx_reflect_str name, const fx_reflect_type *type, fx_scripting_entry *out) {
@@ -907,9 +917,12 @@ static FX_NOINLINE bool assign_variable(const unit *u, uint32_t i, uint8_t *memo
 static void rt_migrate(void *context, void *old_unit, void *new_unit) {
     fx_graph_runtime *rt = context;
     unit *old = old_unit, *u = new_unit;
-    cancel(rt, NULL, old);
+    fiber *cut = NULL;
+    size_t before = rt->waiting;
+    free_gone(rt, old);
     for (fx_graph_instance *inst = rt->instances; inst; inst = inst->next) {
         if (inst->u != old) continue;
+        cut = cut_off(inst, cut);
         uint8_t *m = variables_for(u, old, inst->memory);
         if (!m) continue; /* out of memory: activate gives it fresh variables */
         free_variables(old, inst->memory);
@@ -917,25 +930,38 @@ static void rt_migrate(void *context, void *old_unit, void *new_unit) {
         inst->memory = m;
         inst->u = u;
     }
+    size_t ended = before - rt->waiting;
+    if (ended) {
+        char words[64];
+        snprintf(words, sizeof words, "a reload ended %zu waiting call%s", ended, ended == 1 ? "" : "s");
+        say(rt, FX_SCRIPTING_WARNING, u->module, (fx_reflect_str){u->path, u->path_len}, 0, words);
+    }
+    end_all(rt, cut);
 }
 
-/* Its handlers subscribed, owned by the module: a reload drops them. */
+static void listen(fx_graph_instance *inst, uint32_t event, uint32_t function) {
+    listener *l = &inst->listeners[inst->sub_count];
+    *l = (listener){inst, function};
+    if (fx_scripting_subscribe(inst->rt->events, event, on_event, l, inst->module, &inst->subs[inst->sub_count]) == FX_SCRIPTING_OK)
+        inst->sub_count++;
+}
+
+/* Its handlers subscribed, owned by the module: a reload drops them. Before
+ * them the calls that will wait for events, so that a handler that begins to
+ * wait for the next event does not get the one it handles. */
 static void subscribe(fx_graph_instance *inst) {
     unit *u = inst->u;
     fx_graph_runtime *rt = inst->rt;
     unsubscribe_all(inst);
     if (!rt->events) return;
     uint32_t n = 0;
+    for (uint32_t i = 0; i < u->h->imports.count; i++) n += u->calls[i].heard;
     for (uint32_t i = 0; i < u->h->functions.count; i++) n += (u->fns[i].flags & FX_GRAPH_FUNCTION_HANDLER) != 0;
     if (!n || !(inst->listeners = malloc(sizeof *inst->listeners * n)) || !(inst->subs = malloc(sizeof *inst->subs * n))) return;
-    for (uint32_t i = 0; i < u->h->functions.count; i++) {
-        if (!(u->fns[i].flags & FX_GRAPH_FUNCTION_HANDLER)) continue;
-        listener *l = &inst->listeners[inst->sub_count];
-        *l = (listener){inst, i};
-        if (fx_scripting_subscribe(rt->events, u->events[u->fns[i].event], on_event, l, inst->module, &inst->subs[inst->sub_count]) ==
-            FX_SCRIPTING_OK)
-            inst->sub_count++;
-    }
+    for (uint32_t i = 0; i < u->h->imports.count; i++)
+        if (u->calls[i].heard) listen(inst, u->events[i], FX_GRAPH_NONE);
+    for (uint32_t i = 0; i < u->h->functions.count; i++)
+        if (u->fns[i].flags & FX_GRAPH_FUNCTION_HANDLER) listen(inst, u->events[u->fns[i].event], i);
 }
 
 static void rt_activate(void *context, fx_scripting_host *host, fx_scripting_module module, void *unit_) {
@@ -972,6 +998,7 @@ fx_scripting_status fx_graph_runtime_create(fx_scripting_host *host, const fx_gr
     fx_graph_runtime *rt = calloc(1, sizeof *rt);
     if (!rt) return FX_SCRIPTING_OUT_OF_MEMORY;
     rt->host = host;
+    rt->clock.rt = rt;
     rt->events = fx_scripting_host_events(host);
     rt->budget = o.budget;
     rt->trace = o.trace;
@@ -998,15 +1025,16 @@ fx_scripting_status fx_graph_runtime_create(fx_scripting_host *host, const fx_gr
 void fx_graph_runtime_destroy(fx_graph_runtime *rt) {
     if (!rt) return;
     while (rt->instances) fx_graph_instance_destroy(rt->instances);
-    for (uint32_t i = 0; i < rt->fiber_count; i++) drop_fiber(rt, rt->fibers[i]);
+    free_gone(rt, NULL);
+    while (rt->clocks) fx_graph_clock_destroy(rt->clocks);
     for (fiber *w = rt->spare, *next; w; w = next) {
         next = w->next;
         afree(w->frames);
         free(w->texts);
         free(w);
     }
-    free(rt->fibers);
-    free(rt->due);
+    free(rt->clock.line);
+    free(rt->laters);
     for (size_t i = 0; rt->extensions && i < rt->extension_count; i++) free(rt->extensions[i]);
     free(rt->extensions);
     free(rt->name);
@@ -1028,13 +1056,15 @@ static unit *unit_of(const fx_graph_runtime *rt, fx_scripting_module module) {
     return info.unit;
 }
 
-fx_scripting_status fx_graph_instance_create(fx_graph_runtime *rt, fx_scripting_module module, uint64_t self, fx_graph_instance **out) {
+fx_scripting_status fx_graph_instance_create(fx_graph_runtime *rt, fx_scripting_module module, uint64_t self, fx_graph_clock *clock,
+                                             fx_graph_instance **out) {
     fx_scripting_module_info info;
     if (!out || !fx_scripting_host_module_info(rt->host, module, &info)) return FX_SCRIPTING_NOT_FOUND;
     if (info.runtime != rt->id) return FX_SCRIPTING_INVALID_ARGUMENT;
     fx_graph_instance *inst = calloc(1, sizeof *inst);
     if (!inst) return FX_SCRIPTING_OUT_OF_MEMORY;
-    *inst = (fx_graph_instance){.rt = rt, .module = module, .self = self, .next = rt->instances};
+    if (!clock) clock = &rt->clock;
+    *inst = (fx_graph_instance){.rt = rt, .module = module, .self = self, .clock = clock, .next = rt->instances};
     if (info.unit && !(inst->memory = variables_for(info.unit, NULL, NULL))) {
         free(inst);
         return FX_SCRIPTING_OUT_OF_MEMORY;
@@ -1050,18 +1080,25 @@ fx_scripting_status fx_graph_instance_create(fx_graph_runtime *rt, fx_scripting_
 void fx_graph_instance_destroy(fx_graph_instance *inst) {
     if (!inst) return;
     fx_graph_runtime *rt = inst->rt;
-    cancel(rt, inst, NULL);
+    fiber *cut = cut_off(inst, NULL);
     unsubscribe_all(inst);
     if (inst->prev) inst->prev->next = inst->next;
     else rt->instances = inst->next;
     if (inst->next) inst->next->prev = inst->prev;
-    if (inst->u) free_variables(inst->u, inst->memory);
-    afree(inst->memory);
-    free(inst);
+    /* A graph that runs on this thread is in the middle of a call out: its frames say so. */
+    if (stack.top) {
+        inst->clock = NULL;
+        inst->next = rt->gone;
+        rt->gone = inst;
+    } else {
+        free_instance(inst);
+    }
+    end_all(rt, cut);
 }
 
 fx_scripting_module fx_graph_instance_module(const fx_graph_instance *inst) { return inst->module; }
 void *fx_graph_instance_memory(const fx_graph_instance *inst) { return inst->memory; }
+void fx_graph_instance_set_tag(fx_graph_instance *inst, void *tag) { inst->tag = tag; }
 
 /* A variable of the instance's by name; FX_GRAPH_NONE if there is none. */
 static uint32_t variable_named(const fx_graph_instance *inst, const char *name, size_t len) {
@@ -1127,4 +1164,9 @@ uint32_t fx_graph_op_operands(uint32_t op) { return op < FX_GRAPH_OP_COUNT ? ope
 const fx_graph_header *fx_graph_module_image(const fx_graph_runtime *rt, fx_scripting_module module) {
     const unit *u = unit_of(rt, module);
     return u ? u->h : NULL;
+}
+
+bool fx_graph_module_hears(const fx_graph_runtime *rt, fx_scripting_module module, uint32_t import) {
+    const unit *u = unit_of(rt, module);
+    return u && import < u->h->imports.count && u->calls[import].heard;
 }

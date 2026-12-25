@@ -56,7 +56,7 @@ static bool check_code(checker *c) {
             uint32_t op = code[pc];
             if (op >= FX_GRAPH_OP_COUNT) { ok = fail(c, "an opcode the VM does not have"); break; }
             uint64_t len = 1u + operand_count[op];
-            if (op == FX_GRAPH_OP_CALL || op == FX_GRAPH_OP_CALLG) {
+            if (op == FX_GRAPH_OP_CALL || op == FX_GRAPH_OP_CALLG || op == FX_GRAPH_OP_AWAIT) {
                 if (pc + 3 >= n || code[pc + 3] > MAX_ARGS) { ok = fail(c, "a call of more than 32 arguments, or cut short"); break; }
                 len += code[pc + 3];
             }
@@ -96,7 +96,19 @@ static bool check_code(checker *c) {
                 ok = p ? a[1] != FX_GRAPH_NONE && fits(a[1], type_size(p), type_align(p), fs) : a[1] == FX_GRAPH_NONE;
                 break;
             }
-            case FX_GRAPH_OP_CALL: {
+            case FX_GRAPH_OP_HEAR: {
+                if (a[0] >= h->imports.count || u->imports[a[0]].kind != FX_GRAPH_IMPORT_EVENT) { ok = false; break; }
+                const fx_reflect_type *p = c->import_types[(size_t)a[0] * (MAX_ARGS + 1)];
+                ok = (a[1] == FX_GRAPH_NONE || fits(a[1], 4, 4, fs)) && fits(a[2], 1, 1, fs) &&
+                     (a[3] == FX_GRAPH_NONE || (p && fits(a[3], type_size(p), type_align(p), fs)));
+                callee *heard = &u->calls[a[0]];
+                if (!ok || heard->heard) break;
+                *heard = (callee){.text_first = u->text_count, .size = type_size(p), .heard = true};
+                if (p && !text_places(c, p, 0)) { ok = false; break; }
+                heard->text_count = u->text_count - heard->text_first;
+                break;
+            }
+            case FX_GRAPH_OP_CALL: case FX_GRAPH_OP_AWAIT: {
                 if (a[0] >= h->imports.count || u->imports[a[0]].kind != FX_GRAPH_IMPORT_FUNCTION) { ok = false; break; }
                 const fx_reflect_type *const *t = c->import_types + (size_t)a[0] * (MAX_ARGS + 1);
                 const fx_reflect_type *r = t[MAX_ARGS];

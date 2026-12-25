@@ -22,7 +22,7 @@
 module fluxion::core::graph;
 import fluxion::core::scripting, fluxion::foundation::reflect;
 
-const uint ABI_VERSION = 2;
+const uint ABI_VERSION = 3;
 const uint MAGIC = 0x42475846;
 const uint FORMAT = 1;
 const uint NONE = 0xFFFF_FFFF;
@@ -32,11 +32,23 @@ const CInt ERROR_BUDGET = 2;
 const CInt ERROR_INSTANCE = 3;
 const CInt ERROR_OUT_OF_MEMORY = 4;
 const CInt ERROR_STACK = 5;
+const CInt ERROR_FAILED = 6;
+
+<*
+ How a call stands, or ended.
+*>
+const CInt RETURNED = 0;
+const CInt WAITS = 1;
+const CInt RAISED = 2;
+const CInt CANCELLED = 3;
 
 typedef Runtime = void*;
 typedef Instance = void*;
+typedef Clock = void*;
 
 alias TraceFn = fn void(void* context, ulong mod, uint function, uint node);
+alias MayRunFn = fn bool(void* context, Instance instance, void* tag);
+alias EndedFn = fn void(void* context, CInt how, void* result);
 
 struct Name
 {
@@ -71,10 +83,20 @@ extern fn void fx_graph_runtime_destroy(Runtime runtime);
 extern fn uint fx_graph_runtime_id(Runtime runtime);
 extern fn void fx_graph_set_trace(Runtime runtime, TraceFn trace, void* context);
 extern fn void fx_graph_set_budget(Runtime runtime, uint budget);
-extern fn usz fx_graph_tick(Runtime runtime, double seconds);
+extern fn CInt fx_graph_clock_create(Runtime runtime, Clock* out);
+extern fn void fx_graph_clock_destroy(Clock clock);
+extern fn usz fx_graph_tick(Runtime runtime, Clock clock, double seconds, MayRunFn may_run, void* context);
+extern fn void fx_graph_begin_frame(Runtime runtime, Clock clock);
+extern fn ulong fx_graph_later(Runtime runtime);
+extern fn bool fx_graph_finish(Runtime runtime, ulong number, void* result);
+extern fn bool fx_graph_fail(Runtime runtime, ulong number, char* message, usz len);
 extern fn usz fx_graph_waiting(Runtime runtime);
-extern fn CInt fx_graph_instance_create(Runtime runtime, ulong mod, ulong self, Instance* out);
+extern fn CInt fx_graph_instance_create(Runtime runtime, ulong mod, ulong self, Clock clock, Instance* out);
 extern fn void fx_graph_instance_destroy(Instance instance);
+extern fn void fx_graph_instance_set_tag(Instance instance, void* tag);
+extern fn usz fx_graph_instance_hear(Instance instance, uint event, void* payload);
+extern fn bool fx_graph_module_hears(Runtime runtime, ulong mod, uint import_index);
+extern fn CInt fx_graph_call(Instance instance, Entry* entry, void** args, void* result, EndedFn ended, void* context);
 extern fn ulong fx_graph_instance_module(Instance instance);
 extern fn void* fx_graph_instance_memory(Instance instance);
 extern fn bool fx_graph_instance_variable(Instance instance, char* name, usz len, Value* out);
@@ -107,18 +129,57 @@ fn void Runtime.set_trace(self, TraceFn trace, void* context = null) => fx_graph
 fn void Runtime.set_budget(self, uint budget) => fx_graph_set_budget(self, budget);
 
 <*
- Time passes: the calls that waited it out go on. How many did.
+ A clock for the instances of one world: they wait by its time alone.
 *>
-fn usz Runtime.tick(self, double seconds) => fx_graph_tick(self, seconds);
+fn Clock? Runtime.clock(self)
+{
+	Clock c;
+	check(fx_graph_clock_create(self, &c))!;
+	return c;
+}
+
+<*
+ The calls that wait by it end.
+*>
+fn void Clock.free(self) => fx_graph_clock_destroy(self);
+
+<*
+ Time passes for a clock, the runtime's own if none: the calls that waited
+ it out go on, except those of instances may_run says no for, whose time
+ stands still. How many did.
+*>
+fn usz Runtime.tick(self, double seconds, Clock clock = null, MayRunFn may_run = null, void* context = null)
+	=> fx_graph_tick(self, clock, seconds, may_run, context);
+<*
+ A frame begins: what begins to wait from here on is passed over by the
+ clock's first tick in it.
+*>
+fn void Runtime.begin_frame(self, Clock clock = null) => fx_graph_begin_frame(self, clock);
 fn usz Runtime.waiting(self) => fx_graph_waiting(self);
 
 <*
- A graph on an object: its variables, and SELF giving self.
+ For an engine function that takes time, inside the call a graph makes of
+ it: the number to finish it by. 0 when nothing can wait for it.
 *>
-fn Instance? Runtime.instance(self, ulong mod, ulong self_value = 0)
+fn ulong Runtime.later(self) => fx_graph_later(self);
+<*
+ It is done, or it failed. False when the call is gone.
+*>
+fn bool Runtime.finish(self, ulong number, void* result = null) => fx_graph_finish(self, number, result);
+fn bool Runtime.fail(self, ulong number, String message) => fx_graph_fail(self, number, message.ptr, message.len);
+<*
+ Whether a module's code waits for the event of an import of its image.
+*>
+fn bool Runtime.hears(self, ulong mod, uint import_index) => fx_graph_module_hears(self, mod, import_index);
+
+<*
+ A graph on an object: its variables, and SELF giving self. Its waits count
+ the seconds of clock, the runtime's own if none.
+*>
+fn Instance? Runtime.instance(self, ulong mod, ulong self_value = 0, Clock clock = null)
 {
 	Instance i;
-	check(fx_graph_instance_create(self, mod, self_value, &i))!;
+	check(fx_graph_instance_create(self, mod, self_value, clock, &i))!;
 	return i;
 }
 
@@ -127,6 +188,20 @@ fn Header* Runtime.image(self, ulong mod) => fx_graph_module_image(self, mod);
 fn void Instance.free(self) => fx_graph_instance_destroy(self);
 fn ulong Instance.owner(self) => fx_graph_instance_module(self);
 fn void* Instance.memory(self) => fx_graph_instance_memory(self);
+<*
+ What the host knows it by, told to a tick's may_run.
+*>
+fn void Instance.set_tag(self, void* tag) => fx_graph_instance_set_tag(self, tag);
+<*
+ An event for this instance alone: its calls that wait for it have it.
+*>
+fn usz Instance.hear(self, uint event, void* payload = null) => fx_graph_instance_hear(self, event, payload);
+<*
+ An entry called for who wants its result though it waits: ended is told
+ once if this gives WAITS.
+*>
+fn CInt Instance.call(self, Entry* entry, void** args, void* result, EndedFn ended = null, void* context = null)
+	=> fx_graph_call(self, entry, args, result, ended, context);
 
 <*
  A variable by name. Its text is read through it, and written only by set.

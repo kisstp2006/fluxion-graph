@@ -50,7 +50,7 @@ static FX_ALWAYS_INLINE int64_t to_i64(double x) {
 # define THREADED 0
 #endif
 
-static fx_scripting_status execute(vm_stack *st, unit *u, fx_graph_instance *inst, uint8_t *base, uint32_t fo, uint32_t pc, void *result) {
+static fx_graph_outcome execute(vm_stack *st, unit *u, fx_graph_instance *inst, uint8_t *base, uint32_t fo, uint32_t pc, void *result) {
     fx_graph_runtime *rt = u->rt;
     uint32_t fi = ((frame_head *)(base + fo))->function;
     const fx_graph_function *fn = &u->fns[fi];
@@ -269,7 +269,7 @@ dispatch:
         uint32_t src = ip[1];
         if (h->caller == FX_GRAPH_NONE) {
             if (result && src != FX_GRAPH_NONE) copy(result, f + src, fn->result_size);
-            return FX_SCRIPTING_OK;
+            return FX_GRAPH_RETURNED;
         }
         uint8_t *cf = base + h->caller + sizeof(frame_head);
         if (h->ret_result != FX_GRAPH_NONE) copy(cf + h->ret_result, f + src, fn->result_size);
@@ -293,10 +293,14 @@ dispatch:
         ip += 3;
         NEXT();
     }
-    CASE(WAIT) {
-        float seconds = ld_f32(AT(1));
-        ip += 2;
-        return suspend(u, inst, base, fo, (uint32_t)(ip - code), fo + (uint32_t)sizeof(frame_head) + fn->frame_size, seconds);
+    CASE(WAIT) CASE(HEAR) return suspend(u, inst, base, fo, ip, 0);
+    CASE(AWAIT) {
+        CALLING_OUT();
+        fx_graph_outcome how = begin_call(u, st, base, fo, ip);
+        if (how == FX_GRAPH_WAITS) return suspend(u, inst, base, fo, ip, rt->begun);
+        if (FX_UNLIKELY(how == FX_GRAPH_RAISED)) goto raised;
+        ip += 4 + ip[3];
+        NEXT();
     }
     CASE(NODE) {
         if (rt->trace) CALLING_OUT(), rt->trace(rt->trace_context, u->module, fi, ip[1]);
@@ -310,7 +314,7 @@ dispatch:
 no_text:
     raise_at_node(u, fi, (uint32_t)(ip - code), FX_GRAPH_ERROR_OUT_OF_MEMORY, "no memory for text");
 raised:
-    return FX_SCRIPTING_RAISED;
+    return FX_GRAPH_RAISED;
 
 #undef CASE
 #undef NEXT

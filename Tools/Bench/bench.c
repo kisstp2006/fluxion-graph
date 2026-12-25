@@ -32,6 +32,8 @@ static uint64_t now_ns(void) {
 #endif
 
 #define BATCH 1024
+#define WAITING 10000
+#define SLEEPERS 1000
 #define S(s) (s), sizeof(s) - 1
 #define TRY(x)                                                       \
     do {                                                             \
@@ -90,7 +92,8 @@ static fx_graph_runtime *rt;
 static fx_scripting_module module;
 static uint32_t update_hook, hit_event;
 static fx_graph_instance *instances[BATCH];
-static fx_scripting_entry fib_entry, loop_entry, calls_entry, own_entry, waiter_entry, nothing_entry;
+static fx_graph_clock *sleeping;
+static fx_scripting_entry fib_entry, loop_entry, calls_entry, own_entry, waiter_entry, sleeper_entry, nothing_entry;
 static void *image;
 static size_t image_len;
 
@@ -198,6 +201,13 @@ static void make_graph(void) {
     E(a, OP(OUT), total, 16, 4);
     E(a, OP(RET), NONE);
     gasm_end(a);
+
+    /* sleeper(): waits for longer than any bench runs */
+    float very_long = 1e9f;
+    gasm_function(a, "sleeper", ":", 16, &very_long, 4, NULL, 0, 0);
+    E(a, OP(WAIT), 0);
+    E(a, OP(RET), NONE);
+    gasm_end(a);
     image = gasm_image(a, &image_len);
 }
 
@@ -216,12 +226,13 @@ static void make_engine(void) {
     TRY(fx_graph_runtime_create(host, NULL, &rt));
     make_graph();
     TRY(fx_scripting_host_load(host, S("res://bench.fxgb"), image, image_len, &module));
-    for (int i = 0; i < BATCH; i++) TRY(fx_graph_instance_create(rt, module, (uint64_t)i, &instances[i]));
+    for (int i = 0; i < BATCH; i++) TRY(fx_graph_instance_create(rt, module, (uint64_t)i, NULL, &instances[i]));
     TRY(fx_scripting_host_entry(host, module, S("fib"), &fib_entry));
     TRY(fx_scripting_host_entry(host, module, S("loop"), &loop_entry));
     TRY(fx_scripting_host_entry(host, module, S("calls"), &calls_entry));
     TRY(fx_scripting_host_entry(host, module, S("own"), &own_entry));
     TRY(fx_scripting_host_entry(host, module, S("waiter"), &waiter_entry));
+    TRY(fx_scripting_host_entry(host, module, S("sleeper"), &sleeper_entry));
     TRY(fx_scripting_host_entry(host, module, S("nothing"), &nothing_entry));
 }
 
@@ -276,7 +287,16 @@ static void emit_all(void *context) {
 static void wait_resume(void *context) {
     (void)context;
     for (int i = 0; i < BATCH; i++) waiter_entry.call(waiter_entry.context, instances[i], NULL, NULL);
-    if (fx_graph_tick(rt, 0) != BATCH) exit(4);
+    if (fx_graph_tick(rt, NULL, 0, NULL, NULL) != BATCH) exit(4);
+}
+
+static bool may_run(void *context, fx_graph_instance *instance, void *tag) {
+    (void)context, (void)tag;
+    return instance != NULL;
+}
+
+static void waits_none_due(void *context) {
+    if (fx_graph_tick(rt, sleeping, 0.001, context ? may_run : NULL, NULL)) exit(5);
 }
 
 static void load_image(void *context) {
@@ -310,6 +330,14 @@ int main(int argc, char **argv) {
     run("hook-all-1024-instances", BATCH, hook_all, NULL);
     run("emit-to-1024-handlers", BATCH, emit_all, NULL);
     run("wait-resume-x1024", BATCH, wait_resume, NULL);
+    /* A world where all wait and none is due. */
+    TRY(fx_graph_clock_create(rt, &sleeping));
+    fx_graph_instance *sleepers[SLEEPERS];
+    for (int i = 0; i < SLEEPERS; i++) TRY(fx_graph_instance_create(rt, module, (uint64_t)i, sleeping, &sleepers[i]));
+    for (int i = 0; i < WAITING; i++) sleeper_entry.call(sleeper_entry.context, sleepers[i % SLEEPERS], NULL, NULL);
+    run("waits-none-due-x10000", WAITING, waits_none_due, NULL);
+    run("waits-none-due-asked-x10000", WAITING, waits_none_due, "asked");
+    for (int i = 0; i < SLEEPERS; i++) fx_graph_instance_destroy(sleepers[i]);
     run("load-image", 1, load_image, NULL);
 
     for (int i = 0; i < BATCH; i++) fx_graph_instance_destroy(instances[i]);

@@ -4,6 +4,7 @@
 *.zon text eol=lf
 *.c text eol=lf
 *.h text eol=lf
+*.inl text eol=lf
 *.mjs text eol=lf
 *.cs text eol=lf
 *.c3 text eol=lf

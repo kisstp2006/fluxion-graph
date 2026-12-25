@@ -41,10 +41,12 @@ pub fn build(b: *std.Build) void {
 
     // zig build test: the C API from C.
     const libs = std.mem.concat(b.allocator, *std.Build.Step.Compile, &.{ &.{static}, deps }) catch @panic("out of memory");
-    const c_test = program(b, target, optimize, "fluxion-graph-c-tests", test_dir ++ "native_c.c", libs);
-    const run_c_test = b.addRunArtifact(c_test);
-    run_c_test.expectExitCode(0);
-    b.step("test", "Run the C API tests").dependOn(&run_c_test.step);
+    const test_step = b.step("test", "Run the C API tests");
+    for ([_][2][]const u8{ .{ "fluxion-graph-c-tests", "native_c.c" }, .{ "fluxion-graph-c-waits", "waits.c" } }) |c_test| {
+        const run_c_test = b.addRunArtifact(program(b, target, optimize, c_test[0], b.fmt("{s}{s}", .{ test_dir, c_test[1] }), libs));
+        run_c_test.expectExitCode(0);
+        test_step.dependOn(&run_c_test.step);
+    }
 
     // zig build bench [-- --only NAME]
     const bench = program(b, target, core_optimize, "fluxion-graph-bench", "Tools/Bench/bench.c", libs);
