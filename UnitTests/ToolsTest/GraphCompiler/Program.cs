@@ -280,8 +280,11 @@ static unsafe class Program
         return g;
     }
 
-    static int Main()
+    static int Main(string[] only)
     {
+        using (var world = new World()) checks += SoundTests.RunAll(world, only);
+        if (only.Length > 0) return 0;
+
         // The engine's API, from C#.
         using var types = new Registry();
         types.AddClrTypes();

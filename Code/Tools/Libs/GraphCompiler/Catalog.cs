@@ -23,6 +23,19 @@ public sealed class Catalog(ApiDescription api, GraphFile file)
     public ApiDescription Api { get; } = api;
     public GraphFile File { get; } = file;
 
+    Function? indexed;
+    FunctionIndex? index;
+
+    /// <summary>Answers what is asked of <paramref name="f"/> from an index made now, until <see cref="Forget"/>: for who
+    /// asks about many nodes and changes none meanwhile, as the compiler does.</summary>
+    public void Index(Function f) => (indexed, index) = (f, new(f));
+
+    public void Forget() => (indexed, index) = (null, null);
+
+    FunctionIndex? IndexOf(Function f) => ReferenceEquals(f, indexed) ? index : null;
+    Node? NodeIn(Function f, uint id) => IndexOf(f) is { } i ? i.Node(id) : f.Node(id);
+    Link? Into(Function f, uint node, string pin) => IndexOf(f) is { } i ? i.Into(node, pin) : f.Into(node, pin);
+
     static readonly string[] Binary = ["add", "sub", "mul", "div", "min", "max", "mod"];
     static readonly string[] Unary = ["neg", "abs", "sqrt", "floor", "ceil"];
     static readonly string[] Compares = ["eq", "ne", "lt", "le", "gt", "ge"];
@@ -56,6 +69,12 @@ public sealed class Catalog(ApiDescription api, GraphFile file)
 
     /// <summary>The node's pins, inputs and outputs, in the order it shows them; none for a kind it does not know.</summary>
     public List<Pin> Pins(Function f, Node n)
+    {
+        if (IndexOf(f) is not { } i) return FindPins(f, n);
+        return i.Pins.TryGetValue(n, out var known) ? known : i.Pins[n] = FindPins(f, n);
+    }
+
+    List<Pin> FindPins(Function f, Node n)
     {
         var p = new List<Pin>();
         string op = n.Kind[(n.Kind.IndexOf('.') + 1)..], t;
@@ -228,7 +247,7 @@ public sealed class Catalog(ApiDescription api, GraphFile file)
     {
         if (n.Kind == "graph.call")
             return File.Function(n.Member) is { } g ? (Params(g), Result(g)) : ([], "");
-        return Api.Function(n.Member) is { } fn ? ([.. fn.Params.Select(p => new Param(p.Name, p.Type))], fn.Result) : ([], "");
+        return Api.Function(n.Member) is { } fn ? ([.. fn.Params.Select(p => new Param(p.Name, p.Type, p.Default))], fn.Result) : ([], "");
     }
 
     public static int SequenceCount(Node n) => int.TryParse(n.Member, out int c) ? Math.Clamp(c, 1, 16) : 2;
@@ -237,33 +256,60 @@ public sealed class Catalog(ApiDescription api, GraphFile file)
         (n.Kind.StartsWith("var.") ? File.Variable(n.Member) : f.Locals.Find(l => l.Name == n.Member))?.Type ?? "";
 
     /// <summary>The type of the value an output gives; "" if nothing says yet.</summary>
-    public string OutputType(Function f, End output) => OutputType(f, output, 0);
+    public string OutputType(Function f, End output) => NodeIn(f, output.Node) is { } n ? OutputType(f, n, output.Pin) : "";
 
-    string OutputType(Function f, End output, int depth)
+    string OutputType(Function f, Node n, string pin)
     {
-        var n = f.Node(output.Node);
-        if (n == null || depth > 64) return "";
         if (!IsKnown(n.Kind)) return "";
         if (n.Kind.StartsWith("compare.") || n.Kind.StartsWith("logic.")) return Api.Bool;
         if (n.Kind is "math.dot" or "math.length") return Api.Float;
-        if (IsOperator(n.Kind) || n.Kind == "reroute")
-        {
-            if (n.Type.Length > 0) return n.Type;
-            foreach (var pin in new[] { "a", "in", "b" })
-                if (f.Into(n.Id, pin) is { } l && OutputType(f, l.From, depth + 1) is { Length: > 0 } t) return t;
-            return n.Kind == "reroute" ? "" : Api.Float;
-        }
+        if (TakesItsInputsType(n)) return n.Type.Length > 0 ? n.Type : TypeOfInputs(f, n);
         foreach (var p in Pins(f, n))
-            if (p.Output && !p.Exec && p.Name == output.Pin) return p.Type;
+            if (p.Output && !p.Exec && p.Name == pin) return p.Type;
         return "";
+    }
+
+    /// <summary>Math that gives what it is given, and a reroute: of the type of the first input whose link says one.</summary>
+    static bool TakesItsInputsType(Node n) =>
+        n.Kind == "reroute" || n.Kind.StartsWith("math.") && n.Kind is not ("math.dot" or "math.length") && IsKnown(n.Kind);
+
+    static readonly string[] TypingPins = ["a", "b"], ReroutePins = ["in"];
+
+    /// <summary>The type of a node that takes its inputs'. The nodes it leads back through are gone over in a list, not by
+    /// calls within calls: there may be thousands in a row. A ring says nothing.</summary>
+    string TypeOfInputs(Function f, Node n)
+    {
+        var known = IndexOf(f)?.Types ?? [];
+        if (known.TryGetValue(n, out var type)) return type;
+        var asked = new HashSet<Node> { n };
+        var open = new Stack<(Node Node, int Pin)>();
+        open.Push((n, 0));
+        string found = "";
+        while (open.TryPop(out var at))
+        {
+            var pins = at.Node.Kind == "reroute" ? ReroutePins : TypingPins;
+            if (found.Length == 0 && at.Pin < pins.Length)
+            {
+                open.Push((at.Node, at.Pin + 1));
+                if (Into(f, at.Node.Id, pins[at.Pin]) is not { } l || NodeIn(f, l.From.Node) is not { } from) continue;
+                if (!TakesItsInputsType(from) || from.Type.Length > 0) found = OutputType(f, from, l.From.Pin);
+                else if (known.TryGetValue(from, out var before)) found = before;
+                else if (asked.Add(from)) open.Push((from, 0));
+                continue;
+            }
+            // Math nothing says a type for is worked out in floats.
+            if (found.Length == 0 && at.Node.Kind != "reroute") found = Api.Float;
+            known[at.Node] = found;
+        }
+        return found;
     }
 
     /// <summary>The type a comparison, a dot or a length takes its operands in.</summary>
     public string OperandType(Function f, Node n)
     {
         if (n.Type.Length > 0) return n.Type;
-        foreach (var pin in new[] { "a", "b" })
-            if (f.Into(n.Id, pin) is { } l && OutputType(f, l.From) is { Length: > 0 } t) return t;
+        foreach (var pin in TypingPins)
+            if (Into(f, n.Id, pin) is { } l && OutputType(f, l.From) is { Length: > 0 } t) return t;
         return Api.Float;
     }
 
@@ -275,11 +321,11 @@ public sealed class Catalog(ApiDescription api, GraphFile file)
         return Number(Api.Type(from)) && Number(Api.Type(to));
     }
 
-    /// <summary>What an input no link feeds starts as in the editor: a number, a bool, or an array of a record's.</summary>
-    /// <summary>What an engine call's input left unset is given, as the API describes it, or null.</summary>
+    /// <summary>What a call's input left unset is given, as the API or the graph's function describes it, or null.</summary>
     public JsonNode? DescribedDefault(Node n, string pin) =>
-        n.Kind == "call" && Api.Function(n.Member) is { } fn ? fn.Params.Find(p => p.Name == pin).Default : null;
+        n.Kind is "call" or "graph.call" ? Callee(n).Params.Find(p => p.Name == pin).Default : null;
 
+    /// <summary>What an input no link feeds starts as in the editor: a number, a bool, or an array of a record's.</summary>
     public static JsonNode? DefaultValue(TypeInfo? t) => t?.Kind switch
     {
         TypeKind.Bool => JsonValue.Create(false),

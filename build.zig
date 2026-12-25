@@ -58,6 +58,8 @@ pub fn build(b: *std.Build) void {
     if (shared) |lib| {
         const dotnet = b.option([]const u8, "dotnet", "Path to the .NET SDK's dotnet") orelse "dotnet";
         const managed = dotnetRun(b, dotnet, "UnitTests/ToolsTest/GraphCompiler/Fluxion.Graph.Compiler.Tests.csproj", lib, scripting, reflect);
+        managed.addArg("--");
+        managed.addPassthruArgs();
         b.step("test-managed", "Run the C# layer's and the compiler's tests (.NET 10)").dependOn(&managed.step);
         const with_editor = b.option(bool, "editor", "Add the editor's tests, which fetch Fluxion UI") orelse false;
         if (with_editor) if (b.lazyDependency("fluxion_ui", .{ .target = target, .optimize = core_optimize })) |ui| {

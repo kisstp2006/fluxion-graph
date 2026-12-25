@@ -32,6 +32,8 @@ where an action wants its value: math, a comparison, a get, a literal, an
 engine function marked pure. A node's `kind` is the catalog's name for it
 (`flow.branch`, `math.add`, `call`), and a link joins two pins by their
 names, so a file keeps every node a newer catalog or a missing plugin has.
+What else a newer editor wrote in the graph, a variable, a function, a node or
+a comment is kept as well, and written back as it was.
 
 ```json
 {"fluxion_graph": 2, "name": "mover",
@@ -53,7 +55,8 @@ names, so a file keeps every node a newer catalog or a missing plugin has.
 ```csharp
 var api = ApiDescription.Parse(scriptApi.Describe());   // what the engine gives
 var result = GraphCompiler.Compile(GraphFile.Parse(json), api, trace: editing);
-if (result.Image == null) foreach (var p in result.Problems) Console.WriteLine(p);   // "update, node 7: ..."
+foreach (var p in result.Problems) Console.WriteLine(p);            // "update, node 7: ...": why there is no image
+foreach (var w in result.Warnings) Console.WriteLine(w);            // what runs, but is hardly meant
 
 using var vm = new GraphRuntime(host, extensions: [".fxgraph"]);
 host.Load("res://mover.fxgraph", result.Image, out ulong mover);
@@ -89,6 +92,19 @@ host.call_hook(door, update, (void*)on_door, { &dt })!;
   then: operands inside their frame and aligned for their type, jumps onto
   instructions, calls that give what the callee takes. Running checks
   nothing.
+- **The compiler tells all that is wrong at once**, each at its node and pin,
+  with the wire to take off where there is one: a ring of values that wait for
+  each other, a value of the wrong kind, a call of what is gone. What does not
+  keep the graph from running is a warning: a node nothing leads to, a wire to a
+  socket that is gone, a loop that never ends, a hook that waits and so gives no
+  result. `CompileResult.Waiting` names the functions that may wait. Nodes in a
+  row are bounded by memory, not by the stack.
+- **Whole numbers and enums of every size** are worked with in 32 or 64 bits
+  and wrap in their own. A float that does not fit one becomes the nearest that
+  does. Unsigned numbers of 64 bits are divided and turned into floats as they should up
+  to 2^63 - 1.
+- **What a node gives is empty until it ran.** A value read on a way its node is
+  not on is zero, or text without letters.
 - **A frame is the function's constants, then its values.** A call copies
   the constants - a function's locals among them, so the copy sets them -
   and every operand is an offset in the frame. Math is typed (int, long,
@@ -168,7 +184,7 @@ editor are plain C#. Their dependencies are fetched by the build.
 | Folder | What is in it |
 | --- | --- |
 | `UnitTests/CoreTest/Graph/` | The C and C3 tests, on images laid out by hand. |
-| `UnitTests/ToolsTest/GraphCompiler/` | An API given from C#, a graph built, written and read back, compiled, loaded and run: hooks, a loop, a handler, a wait, a method on its object, vectors, an error at its node, a trace, a reload. |
+| `UnitTests/ToolsTest/GraphCompiler/` | An API given from C#, a graph built, written and read back, compiled, loaded and run: hooks, a loop, a handler, a wait, a method on its object, vectors, an error at its node, a trace, a reload. Rings, thousands of nodes in a row, broken files, numbers of every size against C#, every problem at once, and three thousand graphs put together at random, those that compile loaded and run. |
 | `UnitTests/EditorTest/GraphEditor/` | The editor without a window: frames read back as commands, and the pointer and keys acting on a graph. |
 | `Tools/Bench/` | The benchmark. |
 
@@ -177,6 +193,7 @@ zig build test                          # the C tests
 zig build bench                         # the VM timed
 zig build test-c3 -Dc3c=<c3c>           # the C3 module
 zig build test-managed                  # the C# layer and the compiler (.NET 10)
+zig build test-managed -- NumbersOfEverySizeTest SpeedOfCompilingTest   # some of its tests by name, with their times
 zig build test-editor -Deditor          # the editor; -- picture.png draws one
 ```
 

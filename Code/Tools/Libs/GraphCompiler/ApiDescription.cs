@@ -15,6 +15,13 @@ public sealed record TypeInfo(string Name, TypeKind Kind, int Size, int Alignmen
 {
     /// <summary>A record's plain fields, by offset; properties and bit fields are left out.</summary>
     public List<FieldInfo> Fields { get; init; } = [];
+    /// <summary>An enum's names and what each is.</summary>
+    public List<(string Name, long Value)> Members { get; init; } = [];
+
+    /// <summary>A whole number, an enum's included, of 1, 2, 4 or 8 bytes: one the compiler works with.</summary>
+    internal bool IsWhole => Kind is TypeKind.Int or TypeKind.Enum && Size is 1 or 2 or 4 or 8;
+    /// <summary>Whether a whole number is below zero with its highest bit set. One described without its bits is taken to be.</summary>
+    internal bool IsSigned => Signed || Bits == 0;
 }
 
 /// <summary>A parameter; <see cref="Default"/> is what a call that leaves it unset gives, when the API says.</summary>
@@ -68,6 +75,7 @@ public sealed class ApiDescription
         using var doc = JsonDocument.Parse(json);
         var r = doc.RootElement;
         var api = new ApiDescription { Handle = GraphFile.Str(r, "handle") };
+        var tags = new Dictionary<string, string>();
         foreach (var e in GraphFile.Items(r, "types"))
         {
             var t = new TypeInfo(GraphFile.Str(e, "name"), Enum.Parse<TypeKind>(GraphFile.Str(e, "kind"), true), Number(e, "size"), Number(e, "alignment"),
@@ -75,8 +83,14 @@ public sealed class ApiDescription
             foreach (var f in GraphFile.Items(e, "fields"))
                 if (f.TryGetProperty("offset", out var at) && !f.TryGetProperty("bit_size", out _))
                     t.Fields.Add(new(GraphFile.Str(f, "name"), GraphFile.Str(f, "type"), at.GetInt32()));
+            foreach (var x in GraphFile.Items(e, "members"))
+                if (x.TryGetProperty("value", out var value) && value.TryGetInt64(out long number)) t.Members.Add((GraphFile.Str(x, "name"), number));
             api.Types[t.Name] = t;
+            if (t.Kind == TypeKind.Enum) tags[t.Name] = GraphFile.Str(e, "tag");
         }
+        // An enum's bits are those of the whole number it is kept in.
+        foreach (var (name, tag) in tags)
+            if (api.Type(tag) is { } number) api.Types[name] = api.Types[name] with { Bits = number.Bits, Signed = number.Signed };
         foreach (var e in GraphFile.Items(r, "functions"))
         {
             var f = ReadFunction(e, null, "");

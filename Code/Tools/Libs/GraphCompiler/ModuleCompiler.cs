@@ -11,6 +11,9 @@ namespace Fluxion.Graph.Compiler;
 /// <summary>What the functions share: the catalog, the variables' layout, the imports.</summary>
 sealed class Module(Catalog catalog, bool trace)
 {
+    /// <summary>The type of what could not be worked out: a problem was told, and what it feeds tells none of its own.</summary>
+    public static readonly TypeInfo Unknown = new("", TypeKind.Void, 4, 4);
+
     public readonly Catalog Catalog = catalog;
     public readonly bool Trace = trace;
     public readonly ImageWriter Image = new();
@@ -20,38 +23,53 @@ sealed class Module(Catalog catalog, bool trace)
     public ApiDescription Api => Catalog.Api;
 
     public TypeInfo Type(string name, uint node = 0) =>
-        Api.Type(name) ?? throw new CompileError(node, name.Length == 0 ? "a value of no type" : $"a type the engine does not have: {name}");
+        Api.Type(name) ?? throw new CompileError(node, name.Length == 0 ? (FormattableString)$"a value of no type" : $"a type the engine does not have: {name}");
 
-    public void Lay()
+    /// <summary>The variables laid out one after another; what is wrong with one is added to <paramref name="problems"/>, and
+    /// the rest go on.</summary>
+    public void Lay(List<Problem> problems)
     {
         int size = 0, align = 1;
         var names = new HashSet<string>();
         foreach (var v in Catalog.File.Variables)
         {
-            if (!names.Add(v.Name)) throw new CompileError(0, $"two variables called {v.Name}");
-            var t = Type(v.Type);
-            int a = Math.Clamp(t.Alignment, 1, 16);
-            size = (size + a - 1) & -a;
-            Variables[v.Name] = (Image.Variables.Count, size, t);
-            // Its text named where it goes, in the strings: the VM copies it for each instance.
-            byte[]? initial = null;
-            if (v.Default != null)
+            if (!names.Add(v.Name))
             {
-                var texts = new List<(int At, string Text)>();
-                initial = Bytes(t, v.Default, texts);
-                foreach (var (at, s) in texts)
-                {
-                    var (offset, length) = Image.Text(s);
-                    BinaryPrimitives.WriteUInt32LittleEndian(initial.AsSpan(at), offset);
-                    BinaryPrimitives.WriteUInt32LittleEndian(initial.AsSpan(at + 4), length);
-                }
+                problems.Add(Problem.Of("", 0, $"two variables called {v.Name}"));
+                continue;
             }
-            Image.Variables.Add(new(v.Name, t.Name, (uint)size, (uint)t.Size, initial, v.Exported));
-            size += t.Size;
-            align = Math.Max(align, a);
+            Variables[v.Name] = (0, 0, Unknown);
+            try
+            {
+                var t = Type(v.Type);
+                int a = Math.Clamp(t.Alignment, 1, 16);
+                size = (size + a - 1) & -a;
+                Variables[v.Name] = (Image.Variables.Count, size, t);
+                Image.Variables.Add(new(v.Name, t.Name, (uint)size, (uint)t.Size, v.Default == null ? null : Initial(t, v.Default), v.Exported));
+                size += t.Size;
+                align = Math.Max(align, a);
+            }
+            catch (CompileError e)
+            {
+                problems.Add(Problem.Of("", 0, $"variable {v.Name}: {e.Words}"));
+            }
         }
         Image.InstanceSize = (uint)((size + align - 1) & -align);
         Image.InstanceAlign = (uint)align;
+    }
+
+    /// <summary>What a variable starts as. Its text is named where it goes, in the strings: the VM copies it for each instance.</summary>
+    byte[] Initial(TypeInfo t, JsonNode value)
+    {
+        var texts = new List<(int At, string Text)>();
+        var initial = Bytes(t, value, texts);
+        foreach (var (at, s) in texts)
+        {
+            var (offset, length) = Image.Text(s);
+            BinaryPrimitives.WriteUInt32LittleEndian(initial.AsSpan(at), offset);
+            BinaryPrimitives.WriteUInt32LittleEndian(initial.AsSpan(at + 4), length);
+        }
+        return initial;
     }
 
     public uint Import(ImportKind kind, string name, string signature)
@@ -68,8 +86,8 @@ sealed class Module(Catalog catalog, bool trace)
     /// <summary>"a,b:r", as the VM checks an import's or a function's against the engine.</summary>
     public static string Signature(IEnumerable<string> types, string result) => string.Join(",", types) + ":" + result;
 
-    /// <summary>A value of t as JSON gives it, laid out as t is: a number, a bool, an array or object of a record's fields.
-    /// Text is left zero, and added to <paramref name="texts"/> with where it goes.</summary>
+    /// <summary>A value of t as JSON gives it, laid out as t is: a number, a bool, an enum's name, an array or object of a
+    /// record's fields. Text is left zero, and added to <paramref name="texts"/> with where it goes.</summary>
     public byte[] Bytes(TypeInfo t, JsonNode? v, List<(int At, string Text)> texts, uint node = 0)
     {
         var b = new byte[t.Size];
@@ -88,28 +106,56 @@ sealed class Module(Catalog catalog, bool trace)
             switch (t.Kind)
             {
                 case TypeKind.Bool: b[0] = (byte)(Number(v) != 0 ? 1 : 0); break;
-                case TypeKind.Int or TypeKind.Enum:
-                    long l = long.TryParse(v.ToJsonString(), out var whole) ? whole : (long)Number(v);
-                    for (int i = 0; i < t.Size; i++) b[i] = (byte)(l >> (8 * i));
+                case TypeKind.Int or TypeKind.Enum when t.IsWhole:
+                    var whole = Whole(t, v);
+                    for (int i = 0; i < t.Size; i++) b[i] = (byte)(whole >> (8 * i));
                     break;
+                case TypeKind.Float when t.Size == 2: BinaryPrimitives.WriteHalfLittleEndian(b, (Half)Number(v)); break;
                 case TypeKind.Float when t.Size == 4: BinaryPrimitives.WriteSingleLittleEndian(b, (float)Number(v)); break;
                 case TypeKind.Float when t.Size == 8: BinaryPrimitives.WriteDoubleLittleEndian(b, Number(v)); break;
                 case TypeKind.String: texts.Add((at, TextOf(v))); break;
-                case TypeKind.Record:
+                case TypeKind.Record when v is JsonArray or JsonObject:
                     for (int i = 0; i < t.Fields.Count; i++)
                     {
                         var fl = t.Fields[i];
-                        var x = v is JsonArray a ? (i < a.Count ? a[i] : null) : v is JsonObject o ? o[fl.Name] : null;
+                        var x = v is JsonArray a ? (i < a.Count ? a[i] : null) : v[fl.Name];
                         var ft = Type(fl.Type, node);
                         Write(b.Slice(fl.Offset, ft.Size), at + fl.Offset, ft, x, texts, node);
                     }
                     break;
+                // Nothing, as an editor may write it for what has no value in a file: a handle's or a list's.
+                default:
+                    if (v is not (JsonArray { Count: 0 } or JsonObject { Count: 0 }) && (v.GetValueKind() != JsonValueKind.Number || Number(v) != 0)) throw new FormatException();
+                    break;
             }
         }
-        catch (Exception e) when (e is InvalidOperationException or FormatException)
+        catch (Exception e) when (e is InvalidOperationException or FormatException or ArgumentException)
         {
-            throw new CompileError(node, $"{v.ToJsonString()} is not a {t.Name}");
+            throw new CompileError(node, $"{Shown(v)} is not a {t.Name}");
         }
+        catch (OverflowException)
+        {
+            throw new CompileError(node, $"{Shown(v)} does not fit a {t.Name}");
+        }
+    }
+
+    /// <summary>A number or an enum's name as a whole number of t's size: one that no such number holds overflows. An
+    /// unsigned one may be written as the negative number of the same bits. A fraction is cut off.</summary>
+    static Int128 Whole(TypeInfo t, JsonNode v)
+    {
+        Int128 whole;
+        if (t.Kind == TypeKind.Enum && v.GetValueKind() == JsonValueKind.String)
+        {
+            string name = v.GetValue<string>();
+            int member = t.Members.FindIndex(m => m.Name == name);
+            whole = member >= 0 ? t.Members[member].Value : throw new FormatException();
+        }
+        else if (v.GetValueKind() != JsonValueKind.Number || !Int128.TryParse(v.ToJsonString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out whole))
+        {
+            whole = checked((Int128)Number(v));
+        }
+        int bits = 8 * t.Size;
+        return whole >= -(Int128.One << bits - 1) && whole < Int128.One << bits ? whole : throw new OverflowException();
     }
 
     static double Number(JsonNode v) => v.GetValueKind() switch
@@ -119,4 +165,14 @@ sealed class Module(Catalog catalog, bool trace)
         JsonValueKind.Number => double.Parse(v.ToJsonString(), CultureInfo.InvariantCulture),
         _ => throw new FormatException(),
     };
+
+    /// <summary>A value as a problem quotes it: its JSON, cut when it is long, or what C# calls a number that JSON cannot write.</summary>
+    static string Shown(JsonNode v)
+    {
+        const int Longest = 60;
+        string s;
+        try { s = v.ToJsonString(); }
+        catch (ArgumentException) { s = v.AsValue().TryGetValue(out double number) ? number.ToString(CultureInfo.InvariantCulture) : "a value JSON has no way to write"; }
+        return s.Length <= Longest ? s : s[..Longest] + "...";
+    }
 }

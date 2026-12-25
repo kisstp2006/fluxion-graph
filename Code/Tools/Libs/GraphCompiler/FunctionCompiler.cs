@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // One function to code: its frame, its instructions, and the nodes that run in
-// their order. What the values are worked out by is in FunctionValues.cs.
+// their order. What the values are worked out by is in FunctionValues.cs, what
+// is told besides problems in FunctionWarnings.cs.
 using System.Text.Json.Nodes;
 
 namespace Fluxion.Graph.Compiler;
@@ -11,7 +12,9 @@ readonly record struct Slot(int Offset, bool Const)
     public Slot At(int bytes) => this with { Offset = Offset + bytes };
 }
 
-readonly record struct Val(Slot Slot, TypeInfo Type);
+/// <summary>A value in the frame. One that <paramref name="Changes"/> is written again by another node: a local, or what a
+/// node that runs gave.</summary>
+readonly record struct Val(Slot Slot, TypeInfo Type, bool Changes = false);
 
 sealed class Label
 {
@@ -19,71 +22,166 @@ sealed class Label
     public readonly List<int> Patches = [];
 }
 
-/// <summary>Where a run goes when it reaches a pin no link leaves: a jump, or a return.</summary>
-sealed record Cont(int Id, Label? Target);
+/// <summary>Where a run goes when it reaches a pin no link leaves: a jump back to <paramref name="Within"/>, the sequence or
+/// loop it is in, or a return. <paramref name="Outer"/> is where that one goes on in turn.</summary>
+sealed record Cont(int Id, Label? Target, uint Within = 0, Cont? Outer = null);
 
-sealed partial class FunctionCompiler(Module m, Function f, uint index)
+sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileResult told)
 {
+    /// <summary>The most words of code a function may come to. Nodes reached from both ways of many sequences or loops, one
+    /// within the other, are made once for each way, which doubles with every one of them.</summary>
+    const int MostCode = 1 << 19;
+    /// <summary>The most arguments the VM passes.</summary>
+    const int MostParams = 32;
+
     readonly Catalog cat = m.Catalog;
     readonly ApiDescription api = m.Catalog.Api;
+    readonly FunctionIndex nodes = new(f);
+    FunctionFlow? flow;
     readonly List<uint> code = [];
     readonly List<int> valueOperands = [];
     readonly List<byte> constants = [];
     readonly Dictionary<string, int> constantAt = [];
     int valueSize;
-    readonly Dictionary<(uint, string), Val> outputs = [], memo = [];
+    readonly Dictionary<End, Val> outputs = [], memo = [];
     readonly Dictionary<(uint, int), Label> labels = [];
     readonly Dictionary<string, Val> locals = [];
+    /// <summary>What is left to compile, the next on top: a node's ways on are put here and not gone into, so a run of
+    /// thousands of nodes needs no deeper stack than one of two.</summary>
+    readonly Stack<Action> left = new();
+    readonly HashSet<(uint, string)> tellings = [];
+    readonly HashSet<Link> toldWires = [];
+    readonly HashSet<uint> toldNodes = [];
     uint node, lineNode;
     int conts = 1;
     TypeInfo? result;
+    /// <summary>Whether what the function is called by is not known, so its Start gives what cannot be said.</summary>
+    bool unknownStart;
 
-    CompileError Error(string message) => new(node, message);
+    public string Name => f.Name;
+
+    CompileError Error(FormattableString words) => new(node, words);
     TypeInfo Type(string name) => m.Type(name, node);
 
-    public FunctionImage Compile()
+    /// <summary>A problem, told once however often the node is compiled.</summary>
+    void Tell(uint at, FormattableString words, string? pin = null, Link? wire = null, Repair repair = Repair.None)
     {
-        var ps = cat.Params(f);
-        string res = cat.Result(f);
-        uint ev = ImageFormat.None;
-        switch (f.Kind)
+        if (wire is { } l) toldWires.Add(l);
+        toldNodes.Add(at);
+        var problem = Problem.Of(f.Name, at, words) with { Pin = pin, Wire = wire, Repair = repair };
+        if (tellings.Add((at, problem.Message))) told.Problems.Add(problem);
+    }
+
+    /// <summary>A type by its name, or an unknown one when there is none: the problem is told, and compiling goes on.</summary>
+    TypeInfo TypeOrTell(string name, string of)
+    {
+        try { return Type(name); }
+        catch (CompileError e)
         {
-            case FunctionKind.Hook when !api.Hooks.ContainsKey(f.Name):
-                throw Error($"the engine has no hook called {f.Name}");
-            case FunctionKind.Handler:
-                if (!api.Events.TryGetValue(f.Event, out var e)) throw Error($"the engine has no event called {f.Event}");
-                ev = m.Import(ImportKind.Event, e.Name, e.Payload);
-                break;
+            Tell(0, $"{of}: {e.Words}");
+            return Module.Unknown;
         }
-        if (m.Catalog.File.Functions.Count(g => g.Name == f.Name) > 1) throw Error($"two functions called {f.Name}");
-        result = res.Length > 0 ? Type(res) : null;
+    }
+
+    /// <summary>The function's code, or null: its problems, all that were found, are in the result.</summary>
+    public FunctionImage? Compile()
+    {
+        cat.Index(f);
+        try { return CompileIndexed(); }
+        finally { cat.Forget(); }
+    }
+
+    FunctionImage? CompileIndexed()
+    {
+        int problems = told.Problems.Count;
+        uint ev = ImageFormat.None;
+        if (f.Kind == FunctionKind.Hook && !api.Hooks.ContainsKey(f.Name))
+        {
+            Tell(0, $"the engine has no hook called {f.Name}");
+            unknownStart = true;
+        }
+        if (f.Kind == FunctionKind.Handler)
+        {
+            if (api.Events.TryGetValue(f.Event, out var e)) ev = m.Import(ImportKind.Event, e.Name, e.Payload);
+            else
+            {
+                Tell(0, $"the engine has no event called {f.Event}");
+                unknownStart = true;
+            }
+        }
+        if (cat.File.Functions.Count(g => g.Name == f.Name) > 1) Tell(0, $"two functions called {f.Name}");
+        foreach (var same in f.Nodes.GroupBy(n => n.Id).Where(g => g.Count() > 1 || g.Key == 0))
+            Tell(same.Key, same.Key == 0 ? (FormattableString)$"a node with the number 0, which none may have" : $"{same.Count()} nodes with the number {same.Key}", repair: Repair.GiveNewNumber);
+        var ps = cat.Params(f);
+        if (ps.Count > MostParams) Tell(0, $"takes {ps.Count} values, more than the {MostParams} a call can give");
+        string res = cat.Result(f);
+        result = res.Length > 0 ? TypeOrTell(res, "what it gives") : null;
         var entries = f.Nodes.Where(n => n.Kind == "entry").ToList();
-        if (entries.Count != 1) throw Error(entries.Count == 0 ? "no Start node" : "more than one Start node");
+        if (entries.Count != 1)
+        {
+            if (!unknownStart) Tell(0, entries.Count == 0 ? (FormattableString)$"no Start node" : $"more than one Start node");
+            return null;
+        }
+        flow = new(cat, f, nodes, entries[0]);
         var slots = new List<Val>();
         foreach (var p in ps)
         {
-            var v = Alloc(Type(p.Type));
+            var v = Alloc(TypeOrTell(p.Type, p.Name));
             slots.Add(v);
-            outputs[(entries[0].Id, p.Name)] = v;
+            if (!outputs.TryAdd(new(entries[0].Id, p.Name), v)) Tell(0, $"takes two values called {p.Name}");
         }
-        foreach (var l in f.Locals)
+        LayLocals();
+        TellRings();
+
+        int steps = 0;
+        left.Push(() => Run(entries[0].Id, new Cont(0, null)));
+        while (left.TryPop(out var next))
         {
-            if (locals.ContainsKey(l.Name)) throw Error($"two locals called {l.Name}");
-            var t = Type(l.Type);
-            var texts = new List<(int At, string Text)>();
-            var local = locals[l.Name] = new(Constant(m.Bytes(t, l.Default, texts), t.Alignment, shared: false), t);
-            // Its text, set as each call starts: the constants it starts as leave it empty.
-            foreach (var (at, s) in texts) Text(local.Slot.At(at), s);
+            if (code.Count > MostCode || ++steps > MostCode)
+            {
+                Tell(0, $"the code becomes too large: many sequences or loops lie one within the other, and lead to the same nodes. Put part of it in a function of its own");
+                break;
+            }
+            next();
         }
-        Run(entries[0].Id, new Cont(0, null));
+        if (told.Problems.Count > problems) return null;
+
         foreach (var l in labels.Values)
-            if (l.Pc < 0 && l.Patches.Count > 0) throw new CompileError(0, "a jump to nowhere");
+            if (l.Pc < 0 && l.Patches.Count > 0) throw new InvalidOperationException("a jump to nowhere");
         // The values go after the constants: their operands move by as much.
         int shift = (constants.Count + 15) & ~15;
         foreach (int i in valueOperands) code[i] += (uint)shift;
         return new(f.Name, Module.Signature(ps.Select(p => p.Type), res), f.Kind == FunctionKind.Handler ? ImageFormat.FunctionHandler : 0, ev,
                    [.. code], (uint)(shift + ((valueSize + 15) & ~15)), [.. constants],
                    [.. slots.Select(s => ((uint)(s.Slot.Offset + shift), (uint)s.Type.Size))], (uint)(result?.Size ?? 0));
+    }
+
+    void LayLocals()
+    {
+        foreach (var l in f.Locals)
+        {
+            if (locals.ContainsKey(l.Name))
+            {
+                Tell(0, $"two locals called {l.Name}");
+                continue;
+            }
+            var t = TypeOrTell(l.Type, $"local {l.Name}");
+            var texts = new List<(int At, string Text)>();
+            byte[] initial = new byte[t.Size];
+            try { initial = m.Bytes(t, l.Default, texts); }
+            catch (CompileError e) { Tell(0, $"local {l.Name}: {e.Words}"); }
+            var local = locals[l.Name] = new(Constant(initial, t.Alignment, shared: false), t, Changes: true);
+            // Its text, set as each call starts: the constants it starts as leave it empty.
+            foreach (var (at, s) in texts) Text(local.Slot.At(at), s);
+        }
+    }
+
+    static readonly FormattableString Ringed = $"these nodes wait for each other: what they give is worked out from itself";
+
+    void TellRings()
+    {
+        foreach (var n in f.Nodes)
+            if (flow!.IsInRing(n) && flow.IsWanted(n)) Tell(n.Id, Ringed);
     }
 
     // ------------------------------------------------------------------ frame
@@ -177,27 +275,48 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index)
 
     void Move(Val dst, Val src)
     {
-        if (dst.Slot == src.Slot) return;
         int n = dst.Type.Size;
+        if (dst.Slot == src.Slot || n == 0) return;
         if (n == 4 && Aligned(dst.Slot, 4) && Aligned(src.Slot, 4)) Op(Graph.Op.Mov4, dst, src);
         else if (n == 8 && Aligned(dst.Slot, 8) && Aligned(src.Slot, 8)) Op(Graph.Op.Mov8, dst, src);
         else Op(Graph.Op.MovN, dst, src, n);
     }
 
-    void Return()
+    /// <summary>Back to who called, with <paramref name="v"/> for a function that gives something.</summary>
+    void Return(Val? v)
     {
-        if (result == null) Op(Graph.Op.Ret, ImageFormat.None);
-        else Op(Graph.Op.Ret, Constant(result, null));
+        if (v is { Type.Size: > 0 } given) Op(Graph.Op.Ret, given);
+        else Op(Graph.Op.Ret, ImageFormat.None);
     }
 
     // ------------------------------------------------------------------ runs
 
+    /// <summary>What comes next, in this order, before all that was left already.</summary>
+    void Then(params ReadOnlySpan<Action> steps)
+    {
+        for (int i = steps.Length - 1; i >= 0; i--) left.Push(steps[i]);
+    }
+
     /// <summary>On from an output run pin: the node it links to, or k.</summary>
     void Chain(Node n, string pin, Cont k)
     {
-        if (f.OutOf(n.Id, pin) is { } l) Run(l.To.Node, k);
+        node = n.Id;
+        if (nodes.OutOf(n.Id, pin) is { } l)
+        {
+            if (nodes.Node(l.To.Node) == null) Tell(n.Id, $"a wire to node {l.To.Node}, which is gone", pin, l, Repair.TakeOffWire);
+            else if (IsWithin(l.To.Node, k)) Tell(n.Id, $"a wire back to node {l.To.Node} from inside of it: it would lie within itself without end. A loop and a sequence go on by themselves where the run ends", pin, l, Repair.TakeOffWire);
+            else Run(l.To.Node, k);
+        }
         else if (k.Target != null) Op(Graph.Op.Jmp, k.Target);
-        else Return();
+        else Return(result == null ? null : Constant(result, null));
+    }
+
+    /// <summary>Whether k is of a way inside the sequence or loop with this number.</summary>
+    static bool IsWithin(uint id, Cont? k)
+    {
+        for (; k?.Target != null; k = k.Outer)
+            if (k.Within == id) return true;
+        return false;
     }
 
     void Run(uint id, Cont k)
@@ -209,34 +328,38 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index)
         }
         var here = labels[(id, k.Id)] = new Label();
         Bind(here);
-        var n = NodeOf(id);
-        uint saved = node;
+        var n = nodes.Node(id)!;
         node = id;
         memo.Clear();
         if (m.Trace) Op(Graph.Op.Node, id);
-        Action(n, k);
-        node = saved;
+        try { Action(n, k); }
+        catch (CompileError e)
+        {
+            // Told, and on along every way there is, for what else is wrong.
+            Tell(e.Node, e.Words);
+            foreach (var to in flow!.After(n)) Then(() => Run(to.Id, k));
+        }
     }
 
     void Action(Node n, Cont k)
     {
+        if (Fault(n) is { } fault) throw Error(fault);
         switch (n.Kind)
         {
             case "entry" or "flow.reroute":
-                Chain(n, "then", k);
+                Then(() => Chain(n, "then", k));
                 break;
             case "return":
-                if (result == null) Op(Graph.Op.Ret, ImageFormat.None);
-                else Op(Graph.Op.Ret, Input(n, "value", result));
+                Return(result == null ? null : Input(n, "value", result));
                 break;
             case "var.set":
             {
                 var (index, at, t) = Variable(n);
                 var v = Input(n, "value", t);
                 if (m.HoldsText(t)) Op(Graph.Op.OutText, index, v);
-                else Op(Graph.Op.Out, at, v, t.Size);
+                else if (t.Size > 0) Op(Graph.Op.Out, at, v, t.Size);
                 Give(n, "value", v);
-                Chain(n, "then", k);
+                Then(() => Chain(n, "then", k));
                 break;
             }
             case "local.set":
@@ -245,55 +368,59 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index)
                 var v = Input(n, "value", l.Type);
                 Move(l, v);
                 Give(n, "value", v);
-                Chain(n, "then", k);
+                Then(() => Chain(n, "then", k));
                 break;
             }
             case "call" or "graph.call":
                 Call(n);
-                Chain(n, "then", k);
+                Then(() => Chain(n, "then", k));
                 break;
             case "event.emit":
             {
-                if (!api.Events.TryGetValue(n.Member, out var e)) throw Error($"the engine has no event called {n.Member}");
+                var e = api.Events[n.Member];
                 uint im = m.Import(ImportKind.Event, e.Name, e.Payload);
                 if (e.Payload.Length > 0) Op(Graph.Op.Emit, im, Input(n, "payload", Type(e.Payload)));
                 else Op(Graph.Op.Emit, im, ImageFormat.None);
-                Chain(n, "then", k);
+                Then(() => Chain(n, "then", k));
                 break;
             }
             case "flow.wait":
                 Op(Graph.Op.Wait, Input(n, "seconds", Type(api.Float)));
-                Chain(n, "then", k);
+                Then(() => Chain(n, "then", k));
                 break;
             case "flow.branch":
             {
                 var no = new Label();
                 Op(Graph.Op.Jf, Input(n, "condition", Type(api.Bool)), no);
-                Chain(n, "true", k);
-                Bind(no);
-                Chain(n, "false", k);
+                Then(() => Chain(n, "true", k),
+                     () => { Bind(no); Chain(n, "false", k); });
                 break;
             }
             case "flow.sequence":
             {
+                // Each way but the last comes back to where the next begins.
                 int count = Catalog.SequenceCount(n);
-                var next = Enumerable.Range(0, count).Select(_ => new Label()).ToArray();
-                for (int i = 0; i < count; i++)
+                void Way(int i, Label? here)
                 {
-                    if (i > 0) Bind(next[i]);
-                    Chain(n, i.ToString(), i + 1 < count ? new Cont(conts++, next[i + 1]) : k);
+                    if (here != null) Bind(here);
+                    if (i + 1 == count)
+                    {
+                        Chain(n, i.ToString(), k);
+                        return;
+                    }
+                    var next = new Label();
+                    Then(() => Chain(n, i.ToString(), new Cont(conts++, next, n.Id, k)), () => Way(i + 1, next));
                 }
+                Way(0, null);
                 break;
             }
             case "flow.while":
             {
                 var (head, exit) = (new Label(), new Label());
                 Bind(head);
-                memo.Clear();
                 Op(Graph.Op.Jf, Input(n, "condition", Type(api.Bool)), exit);
-                Chain(n, "body", new Cont(conts++, head));
-                Bind(exit);
-                Chain(n, "then", k);
+                Then(() => Chain(n, "body", new Cont(conts++, head, n.Id, k)),
+                     () => { Bind(exit); Chain(n, "then", k); });
                 break;
             }
             case "flow.for":
@@ -303,23 +430,40 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index)
                 var (from, to) = (Input(n, "from", it), Input(n, "to", it));
                 var index = Output(n, "index", it);
                 var end = Alloc(it);
-                Move(index, from);
+                // The end first: it may be read from the index this loop had before.
                 Move(end, to);
+                Move(index, from);
                 var (head, step, exit) = (new Label(), new Label(), new Label());
                 Bind(head);
                 var more = Alloc(Type(api.Bool));
                 Op(Graph.Op.LtI32, more, index, end);
                 Op(Graph.Op.Jf, more, exit);
-                Chain(n, "body", new Cont(conts++, step));
-                Bind(step);
-                Op(Graph.Op.AddI32, index, index, Constant(it, JsonValue.Create(1)));
-                Op(Graph.Op.Jmp, head);
-                Bind(exit);
-                Chain(n, "then", k);
+                Then(() => Chain(n, "body", new Cont(conts++, step, n.Id, k)), () =>
+                {
+                    node = n.Id;
+                    Bind(step);
+                    Op(Graph.Op.AddI32, index, index, Whole(Sc.I32, 1));
+                    Op(Graph.Op.Jmp, head);
+                    Bind(exit);
+                    Chain(n, "then", k);
+                });
                 break;
             }
             default:
-                throw Error(cat.IsPure(n) ? $"{n.Kind} gives a value; it does not run" : $"a node of a kind this compiler does not know: {n.Kind}");
+                throw Error($"{n.Kind} gives a value; it does not run");
         }
     }
+
+    /// <summary>What is wrong with a node by what it names, whatever its pins are given; null for nothing.</summary>
+    FormattableString? Fault(Node n) => n.Kind switch
+    {
+        _ when !Catalog.IsKnown(n.Kind) => $"a node of a kind this compiler does not know: {n.Kind}",
+        "call" when api.Function(n.Member) == null => $"the engine has no function called {n.Member}",
+        "graph.call" when cat.File.Function(n.Member) == null => $"the graph has no function called {n.Member}",
+        "graph.call" when cat.File.Function(n.Member)!.Kind != FunctionKind.Function => $"{n.Member} is the engine's to call",
+        "event.emit" when !api.Events.ContainsKey(n.Member) => $"the engine has no event called {n.Member}",
+        "var.get" or "var.set" when !m.Variables.ContainsKey(n.Member) => $"no variable called {n.Member}",
+        "local.get" or "local.set" when !locals.ContainsKey(n.Member) => $"no local called {n.Member}",
+        _ => null,
+    };
 }
