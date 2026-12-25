@@ -11,10 +11,9 @@ sealed partial class FunctionCompiler
 
     bool Waits(Node n) => n.Kind switch
     {
-        "flow.wait" or "flow.next_frame" or "flow.wait_until" or "event.wait" => true,
         "graph.call" => told.Waiting.Contains(n.Member),
         "call" => api.Function(n.Member)?.TakesTime ?? false,
-        _ => false,
+        _ => cat.Nodes.Find(n.Kind)?.Waits ?? false,
     };
 
     /// <summary>What the function is warned of, told once all functions are compiled.</summary>
@@ -88,20 +87,25 @@ sealed partial class FunctionCompiler
 
     IEnumerable<Node> LoopBody(Node loop) => nodes.OutOf(loop.Id, "body") is { } l && nodes.Node(l.To.Node) is { } body ? [body] : [];
 
+    bool IsLoopBody(Node n, Node next) =>
+        cat.Nodes.Find(n.Kind)!.Out.Any(s => s.Loops && nodes.OutOf(n.Id, s.Name) is { } l && l.To.Node == next.Id);
+
     /// <summary>The loops nothing leads out of and nothing waits in: the game would hang, or the budget end the call.</summary>
     void WarnOfEndlessLoops()
     {
         FormattableString endless = $"a loop that never ends: nothing in it waits or leads out of it";
         foreach (var loop in flow!.Reached.Where(IsForever))
         {
-            var inside = new HashSet<Node> { loop };
-            var open = new Stack<Node>(LoopBody(loop));
+            // Each with how many loops it is in within this one: a "Leave the loop" there leaves another.
+            var inside = new HashSet<(Node, int)>();
+            var open = new Stack<(Node Node, int Within)>(LoopBody(loop).Select(body => (body, 0)));
             bool stops = false;
-            while (!stops && open.TryPop(out var n))
+            while (!stops && open.TryPop(out var at))
             {
-                if (!inside.Add(n)) continue;
-                stops = Stops(n);
-                foreach (var next in flow.After(n)) open.Push(next);
+                if (!inside.Add(at)) continue;
+                var (n, within) = at;
+                stops = Stops(n) || n.Kind == "flow.break" && within == 0;
+                foreach (var next in flow.After(n)) open.Push((next, IsLoopBody(n, next) ? within + 1 : within));
             }
             if (!stops) Warn(loop.Id, endless);
         }
@@ -118,20 +122,20 @@ sealed partial class FunctionCompiler
                 from.Add(n);
             }
             int ways = cat.Pins(f, n).Count(p => p.Output && p.Exec);
-            if (Stops(n) || !IsForever(n) && next.Count < ways) ends.Push(n);
+            if (Stops(n) || !IsForever(n) && (ways == 0 || next.Count < ways)) ends.Push(n);
         }
         var ending = new HashSet<Node>();
         while (ends.TryPop(out var n))
             if (ending.Add(n))
                 foreach (var from in leading.GetValueOrDefault(n) ?? []) ends.Push(from);
-        if (flow.Reached.Find(n => !ending.Contains(n)) is not { } at) return;
+        if (flow.Reached.Find(n => !ending.Contains(n)) is not { } turning) return;
         // Some way from there comes round to where it was.
         var been = new HashSet<Node>();
-        while (been.Add(at))
+        while (been.Add(turning))
         {
-            if (IsForever(at)) return;   // Told above.
-            at = flow.After(at).First();
+            if (IsForever(turning)) return;   // Told above.
+            turning = flow.After(turning).First();
         }
-        Warn(at.Id, endless);
+        Warn(turning.Id, endless);
     }
 }

@@ -134,7 +134,7 @@ static unsafe class Program
         var drawn = fx.Frame(ui, f);
         Check(fx.Canvas.ViewSize.X == 800, "measured");
         var texts = Texts(drawn);
-        Check(texts.Any(t => t.Text == "log") && texts.Any(t => t.Text == "ready") && texts.Any(t => t.Text == "2.5") && texts.Any(t => t.Text == "+"),
+        Check(texts.Any(t => t.Text == "Log") && texts.Any(t => t.Text == "ready") && texts.Any(t => t.Text == "2.5") && texts.Any(t => t.Text == "+"),
               "titles, a value, an operator's symbol: " + string.Join(",", texts.Select(t => t.Text)));
         int rects = 0;
         foreach (var c in drawn) rects += c.Kind == CommandKind.Rectangle ? 1 : 0;
@@ -142,6 +142,13 @@ static unsafe class Program
         Check(fx.View.Theme.PinColor(api, "float", false) == fx.View.Theme.Float && fx.View.Theme.PinColor(api, "Vec2", false) == fx.View.Theme.Vector &&
               fx.View.Theme.PinColor(api, "ulong", false) == fx.View.Theme.Handle && fx.View.Theme.PinColor(api, "", true) == fx.View.Theme.Run, "pins by type");
         _ = sum;
+
+        // A node with a header though it works something out, its default beside its socket, and a socket for each name in a pattern.
+        var mix = Node(f, "math.lerp", 500, 250);
+        Check(Layout.ShapeOf(fx.Catalog, f, mix) is { Operator: false, Title: "Mix", Category: "Math" } mixed && Layout.ValueText(fx.Catalog, mix, mixed.Inputs[2]) == "0.5", "a default of its row's");
+        var join = Node(f, "text.join", 500, 400).Set("pattern", "{name}: {score}");
+        Check(string.Join(" ", Layout.ShapeOf(fx.Catalog, f, join).Inputs.Select(p => p.Name)) == "name score", "its pattern's names");
+        f.Nodes.RemoveAll(n => n == mix || n == join);
 
         // What a game held, beside its pins; an input's left of its node.
         fx.Canvas.Watched.Add((log.Id, "x", "0.016"));

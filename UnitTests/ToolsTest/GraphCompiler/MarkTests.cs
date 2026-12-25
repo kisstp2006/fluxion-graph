@@ -120,8 +120,8 @@ sealed unsafe partial class SoundTests
         foreach (var e in entries)
         {
             var n = Node(f, e.Kind, e.Member);
-            Check(catalog.Title(n) == e.Title && Catalog.CategoryOf(e.Kind) == "Component" && catalog.FindPin(f, n, "of", false)?.Type == world.Api.Handle &&
-                  Catalog.IsSelfUnlessWired(n, "of") && !Catalog.IsSelfUnlessWired(n, "value"), e.Title);
+            Check(catalog.Title(n) == e.Title && catalog.CategoryOf(e.Kind) == "Component" && catalog.FindPin(f, n, "of", false)?.Type == world.Api.Handle &&
+                  catalog.IsSelfUnlessWired(n, "of") && !catalog.IsSelfUnlessWired(n, "value"), e.Title);
         }
     }
 
@@ -301,6 +301,7 @@ sealed unsafe partial class SoundTests
     /// <summary>What an image did to its variables, its lamp and what was kept.</summary>
     string Did(byte[] image)
     {
+        world.Vm.Seed = 1;   // The same chance each time.
         ulong module = world.Load(image);
         World.LampOf(World.Own) = new() { Energy = 2 };
         world.Kept.Clear();

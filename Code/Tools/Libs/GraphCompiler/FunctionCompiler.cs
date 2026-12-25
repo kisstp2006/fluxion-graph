@@ -24,8 +24,9 @@ sealed class Label
 }
 
 /// <summary>Where a run goes when it reaches a pin no link leaves: a jump back to <paramref name="Within"/>, the sequence or
-/// loop it is in, or a return. <paramref name="Outer"/> is where that one goes on in turn.</summary>
-sealed record Cont(int Id, Label? Target, uint Within = 0, Cont? Outer = null);
+/// loop it is in, or a return. <paramref name="Outer"/> is where that one goes on in turn, <paramref name="Leave"/> where a loop
+/// goes on that is left.</summary>
+sealed record Cont(int Id, Label? Target, uint Within = 0, Cont? Outer = null, Label? Leave = null);
 
 sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileResult told)
 {
@@ -47,7 +48,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
     readonly Dictionary<string, int> constantAt = [];
     int valueSize;
     readonly Dictionary<End, Val> outputs = [], memo = [];
-    readonly Dictionary<(uint, int), Label> labels = [];
+    readonly Dictionary<(uint, string, int), Label> labels = [];
     readonly Dictionary<string, Val> locals = [];
     /// <summary>What is left to compile, the next on top: a node's ways on are put here and not gone into, so a run of
     /// thousands of nodes needs no deeper stack than one of two.</summary>
@@ -62,6 +63,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
     bool unknownStart;
 
     public string Name => f.Name;
+    public Catalog Catalog => cat;
 
     CompileError Error(FormattableString words) => new(node, words);
     TypeInfo Type(string name) => m.Type(name, node);
@@ -105,7 +107,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
         }
         if (f.Kind == FunctionKind.Handler)
         {
-            if (api.Events.TryGetValue(f.Event, out var e)) ev = m.Import(ImportKind.Event, e.Name, e.Payload);
+            if (api.Event(f.Event) is { } e) ev = m.Import(ImportKind.Event, e.Name, e.Payload);
             else
             {
                 Tell(0, $"the engine has no event called {f.Event}");
@@ -314,10 +316,16 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             else
             {
                 Took(l);
-                Run(l.To.Node, k);
+                Run(l.To.Node, k, l.To.Pin);
             }
         }
-        else if (k.Target != null) Op(Graph.Op.Jmp, k.Target);
+        else End(k);
+    }
+
+    /// <summary>The run ends here: back to where the loop or the sequence it is in goes on, or to who called.</summary>
+    void End(Cont k)
+    {
+        if (k.Target != null) Op(Graph.Op.Jmp, k.Target);
         else Return(result == null ? null : Constant(result, null));
     }
 
@@ -329,20 +337,21 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
         return false;
     }
 
-    void Run(uint id, Cont k)
+    void Run(uint id, Cont k, string pin = "")
     {
-        if (labels.TryGetValue((id, k.Id), out var there))
+        var n = nodes.Node(id)!;
+        string entered = EnteredBy(n, pin);
+        if (labels.TryGetValue((id, entered, k.Id), out var there))
         {
             Op(Graph.Op.Jmp, there);
             return;
         }
-        var here = labels[(id, k.Id)] = new Label();
+        var here = labels[(id, entered, k.Id)] = new Label();
         Bind(here);
-        var n = nodes.Node(id)!;
         node = id;
         memo.Clear();
         Begin(n);
-        try { Action(n, k); }
+        try { Action(n, entered, k); }
         catch (CompileError e)
         {
             // Told, and on along every way there is, for what else is wrong.
@@ -351,7 +360,20 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
         }
     }
 
-    void Action(Node n, Cont k)
+    /// <summary>The input the run comes in by: the one named, or the first where the node has none of that name.</summary>
+    string EnteredBy(Node n, string pin)
+    {
+        string first = "";
+        foreach (var s in cat.Nodes.Find(n.Kind)?.In ?? [])
+        {
+            if (s.Type != SocketType.Run) continue;
+            if (s.Name == pin) return pin;
+            if (first.Length == 0) first = s.Name;
+        }
+        return first;
+    }
+
+    void Action(Node n, string entered, Cont k)
     {
         if (Fault(n) is { } fault) throw Error(fault);
         switch (n.Kind)
@@ -371,11 +393,10 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             }
             case "var.set":
             {
-                var (index, at, t) = Variable(n);
-                var v = Input(n, "value", t);
+                var variable = m.Variables[n.Member];
+                var v = Input(n, "value", variable.Type);
                 Ran(n);
-                if (m.HoldsText(t)) Op(Graph.Op.OutText, index, v);
-                else if (t.Size > 0) Op(Graph.Op.Out, at, v, t.Size);
+                Write(variable, v);
                 Give(n, "value", v);
                 Then(() => Chain(n, "then", k));
                 break;
@@ -410,13 +431,13 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             {
                 object of = Of(n);
                 Ran(n);
-                Op(n.Kind == "component.add" ? Graph.Op.AddC : Graph.Op.DropC, m.Import(ImportKind.Component, n.Member, ""), of);
+                Op(n.Kind == "component.add" ? Graph.Op.AddC : Graph.Op.DropC, ImportComponent(n), of);
                 Then(() => Chain(n, "then", k));
                 break;
             }
             case "event.emit":
             {
-                var e = api.Events[n.Member];
+                var e = api.Event(n.Member)!;
                 uint im = m.Import(ImportKind.Event, e.Name, e.Payload);
                 object payload = e.Payload.Length > 0 ? Input(n, "payload", Type(e.Payload)) : ImageFormat.None;
                 Ran(n);
@@ -452,7 +473,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             }
             case "event.wait":
             {
-                var e = api.Events[n.Member];
+                var e = api.Event(n.Member)!;
                 uint im = m.Import(ImportKind.Event, e.Name, e.Payload);
                 bool limited = nodes.Into(n.Id, "seconds") != null || n.Values.GetValueOrDefault("seconds") != null;
                 object seconds = limited ? Input(n, "seconds", Type(api.Float)) : ImageFormat.None;
@@ -480,7 +501,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             {
                 // Each way but the last comes back to where the next begins.
                 Ran(n);
-                int count = Catalog.SequenceCount(n);
+                int count = Catalog.WaysOf(n);
                 void Way(int i, Label? here)
                 {
                     if (here != null) Bind(here);
@@ -502,7 +523,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
                 var condition = Input(n, "condition", Type(api.Bool));
                 Ran(n);
                 Op(Graph.Op.Jf, condition, exit);
-                Then(() => Chain(n, "body", new Cont(conts++, head, n.Id, k)),
+                Then(() => Chain(n, "body", new Cont(conts++, head, n.Id, k, exit)),
                      () => { Bind(exit); Chain(n, "then", k); });
                 break;
             }
@@ -523,7 +544,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
                 Op(Graph.Op.LtI32, more, index, end);
                 Op(Graph.Op.Jf, more, exit);
                 Seen(n, "index", index);
-                Then(() => Chain(n, "body", new Cont(conts++, step, n.Id, k)), () =>
+                Then(() => Chain(n, "body", new Cont(conts++, step, n.Id, k, exit)), () =>
                 {
                     node = n.Id;
                     Bind(step);
@@ -534,23 +555,45 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
                 });
                 break;
             }
+            case "flow.break" or "flow.continue":
+            {
+                var loop = k;
+                while (loop is { Leave: null }) loop = loop.Outer;
+                if (loop == null) throw Error($"it is in no loop");
+                Ran(n);
+                Op(Graph.Op.Jmp, n.Kind == "flow.break" ? loop.Leave! : loop.Target!);
+                break;
+            }
             default:
-                throw Error($"{n.Kind} gives a value; it does not run");
+            {
+                var row = cat.Nodes.Find(n.Kind)!;
+                if (!row.Runs) throw Error($"{n.Kind} gives a value; it does not run");
+                if (row.Formula == null)
+                {
+                    Write(n, row, entered, k);
+                    break;
+                }
+                Give(n, row.Out.First(s => s.Type != SocketType.Run).Name, Formulated(n, row));
+                Then(() => Chain(n, "then", k));
+                break;
+            }
         }
     }
 
     /// <summary>What is wrong with a node by what it names, whatever its pins are given; null for nothing.</summary>
     FormattableString? Fault(Node n) => n.Kind switch
     {
-        _ when !Catalog.IsKnown(n.Kind) => $"a node of a kind this compiler does not know: {n.Kind}",
+        _ when !cat.IsKnown(n.Kind) => $"a node of a kind this compiler does not know: {n.Kind}",
+        _ when cat.Nodes.Find(n.Kind) is { Of.Count: > 0 } row && cat.WorkingType(f, n) is { Length: > 0 } type && api.Type(type) != null && !cat.Takes(row, type) =>
+            $"{(row.Title.Length > 0 ? row.Title : row.Kind)} does not work on a {type}",
         "call" when api.Function(n.Member) == null => $"the engine has no function called {n.Member}",
         "graph.call" when cat.File.Function(n.Member) == null => $"the graph has no function called {n.Member}",
         "graph.call" when cat.File.Function(n.Member)!.Kind != FunctionKind.Function => $"{n.Member} is the engine's to call",
-        "event.emit" or "event.wait" when !api.Events.ContainsKey(n.Member) => $"the engine has no event called {n.Member}",
+        "event.emit" or "event.wait" when api.Event(n.Member) == null => $"the engine has no event called {n.Member}",
         "var.get" or "var.set" when !m.Variables.ContainsKey(n.Member) => $"no variable called {n.Member}",
         "local.get" or "local.set" when !locals.ContainsKey(n.Member) => $"no local called {n.Member}",
         "component.get" or "component.set" => FieldFault(n),
-        "component.has" or "component.add" or "component.remove" when !api.Components.ContainsKey(n.Member) => $"the engine has no component called {n.Member}",
+        "component.has" or "component.add" or "component.remove" when api.Component(n.Member) == null => $"the engine has no component called {n.Member}",
         _ => null,
     };
 

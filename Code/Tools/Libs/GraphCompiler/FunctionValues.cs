@@ -31,7 +31,7 @@ sealed partial class FunctionCompiler
     static int SizeOf(Sc c) => c is Sc.I64 or Sc.F64 ? 8 : c == Sc.B ? 1 : 4;
 
     /// <summary>How many floats a vector has: a record of 2 to 4 of them back to back; 0 for any other type.</summary>
-    static int Floats(TypeInfo t, ApiDescription api)
+    internal static int Floats(TypeInfo t, ApiDescription api)
     {
         if (t.Kind != TypeKind.Record || t.Fields.Count is < 2 or > 4 || t.Size != 4 * t.Fields.Count) return 0;
         for (int i = 0; i < t.Fields.Count; i++)
@@ -137,7 +137,7 @@ sealed partial class FunctionCompiler
                 return Given(n, pin, want == null ? v : Cast(v, want));
             }
             var t = want ?? (cat.FindPin(f, n, pin, false)?.Type is { Length: > 0 } pt ? Type(pt) : Type(api.Float));
-            return t == Module.Unknown ? Broken() : Given(n, pin, Constant(t, n.Values.GetValueOrDefault(pin) ?? unset));
+            return t == Module.Unknown ? Broken() : Given(n, pin, Constant(t, n.Values.GetValueOrDefault(pin) ?? unset ?? cat.Socket(n, pin, false)?.Default));
         }
         catch (CompileError e)
         {
@@ -205,29 +205,32 @@ sealed partial class FunctionCompiler
 
     Val Local(Node n) => locals[n.Member];
 
-    (int Index, int Offset, TypeInfo Type) Variable(Node n) => m.Variables[n.Member];
+    Val Read((int Index, int Offset, TypeInfo Type) variable)
+    {
+        var d = Alloc(variable.Type);
+        if (m.HoldsText(d.Type)) Op(Graph.Op.InText, d, variable.Index);
+        else if (d.Type.Size > 0) Op(Graph.Op.In, d, variable.Offset, d.Type.Size);
+        return d;
+    }
+
+    void Write((int Index, int Offset, TypeInfo Type) variable, Val v)
+    {
+        if (m.HoldsText(variable.Type)) Op(Graph.Op.OutText, variable.Index, v);
+        else if (variable.Type.Size > 0) Op(Graph.Op.Out, variable.Offset, v, variable.Type.Size);
+    }
 
     Val Pure(Node n, string pin)
     {
         switch (n.Kind)
         {
-            case "var.get":
-            {
-                var (index, at, t) = Variable(n);
-                var d = Alloc(t);
-                if (m.HoldsText(t)) Op(Graph.Op.InText, d, index);
-                else if (t.Size > 0) Op(Graph.Op.In, d, at, t.Size);
-                return d;
-            }
+            case "var.get": return Read(m.Variables[n.Member]);
             case "literal": return Constant(Type(n.Type.Length > 0 ? n.Type : api.Float), n.Values.GetValueOrDefault("value"));
-            case "self":
+            case "self": return Self();
+            case "convert":
             {
-                var d = Alloc(Type(api.Handle));
-                if (d.Type.Size != 8) throw Error($"a handle that is not 8 bytes");
-                Op(Graph.Op.Self, d);
-                return d;
+                var (v, t) = (Input(n, "a", null), Type(n.Type));
+                return t.Kind == TypeKind.String ? TextOf(v, null) : Cast(v, t);
             }
-            case "convert": return Cast(Input(n, "a", null), Type(n.Type));
             case "reroute": return nodes.Into(n.Id, "in") != null ? Input(n, "in", null) : throw Error($"a reroute nothing feeds");
             case "make":
             {
@@ -265,11 +268,29 @@ sealed partial class FunctionCompiler
             {
                 object of = Of(n);
                 var d = Alloc(Type(api.Bool));
-                Op(Graph.Op.HasC, m.Import(ImportKind.Component, n.Member, ""), of, d);
+                Op(Graph.Op.HasC, ImportComponent(n), of, d);
                 return d;
             }
+            case "text.join":
+                return Joined(Catalog.PatternOf(n).Select(piece =>
+                    piece.Name.Length == 0 ? Constant(TextType(), piece.Text) :
+                    nodes.Into(n.Id, piece.Name) != null ? TextOf(Input(n, piece.Name, null), piece.Digits) : Input(n, piece.Name, TextType())).ToList());
         }
-        return Arithmetic(n);
+        var row = cat.Nodes.Find(n.Kind)!;
+        if (row.Formula != null) return Formulated(n, row);
+        return WrittenBy(row, () =>
+        {
+            var given = WriterOf(row).Value(new(this, n, ""), pin).Val;
+            return cat.FindPin(f, n, pin, true) is { Type.Length: > 0 } of ? Cast(given, Type(of.Type)) : given;
+        });
+    }
+
+    Val Self()
+    {
+        var d = Alloc(Type(api.Handle));
+        if (d.Type.Size != 8) throw Error($"a handle that is not 8 bytes");
+        Op(Graph.Op.Self, d);
+        return d;
     }
 
     /// <summary>The thing whose component a node is about; without a wire what SELF gives, which the VM knows by itself.</summary>
@@ -281,158 +302,13 @@ sealed partial class FunctionCompiler
     }
 
     uint Import(ComponentField field) => m.Import(ImportKind.Field, field.Component.Name, field.Path + ":" + field.Type);
-
-    Val Arithmetic(Node n)
-    {
-        string op = n.Kind[(n.Kind.IndexOf('.') + 1)..], name = char.ToUpperInvariant(op[0]) + op[1..];
-        if (n.Kind.StartsWith("logic."))
-        {
-            var bt = Type(api.Bool);
-            var d = Alloc(bt);
-            if (op == "not") Op(Graph.Op.NotB, d, Input(n, "a", bt));
-            else Op(Enum.Parse<Op>(name + "B"), d, Input(n, "a", bt), Input(n, "b", bt));
-            return d;
-        }
-        if (n.Kind.StartsWith("compare.")) return Compared(n, op, name);
-        if (op is "dot" or "length") return Measured(n, op);
-        var type = Type(cat.OutputType(f, new(n.Id, "value")));
-        int floats = Floats(type, api);
-        if (floats > 0)
-        {
-            var r = Alloc(type);
-            var x = Input(n, "a", type);
-            switch (op)
-            {
-                case "add" or "sub" or "mul" or "div": Op(Enum.Parse<Op>("V" + name), r, x, Input(n, "b", type), floats); break;
-                case "scale": Op(Graph.Op.VScale, r, x, Input(n, "b", Type(api.Float)), floats); break;
-                case "neg": Op(Graph.Op.VNeg, r, x, floats); break;
-                default: throw Error($"{op} does not work on a vector");
-            }
-            return r;
-        }
-        return Class(type) switch
-        {
-            Sc.None or Sc.B => throw Error($"{op} does not work on a {type.Name}"),
-            Sc.F32 or Sc.F64 => FloatMath(n, op, name, type),
-            _ => WholeMath(n, op, name, type),
-        };
-    }
-
-    Val Compared(Node n, string op, string name)
-    {
-        var t = Type(cat.OperandType(f, n));
-        Sc c = Class(t);
-        if (c == Sc.None || c == Sc.B && op is not ("eq" or "ne")) throw Error($"a {t.Name} cannot be compared that way");
-        var (a, b) = (Worked(Input(n, "a", t)), Worked(Input(n, "b", t)));
-        var d = Alloc(Type(api.Bool));
-        if (c == Sc.B)
-        {
-            Op(Graph.Op.XorB, d, a, b);
-            if (op == "eq") Op(Graph.Op.NotB, d, d);
-            return d;
-        }
-        if (op is "gt" or "ge") (a, b, name) = (b, a, op == "gt" ? "Lt" : "Le");
-        if (op is not ("eq" or "ne") && IsLargest(t)) (a, b) = (InOrder(a), InOrder(b));
-        Op(Enum.Parse<Op>(name + c), d, a, b);
-        return d;
-    }
-
-    /// <summary>An unsigned number of 64 bits: the one kind that is no smaller than what it is worked with in, and has other
-    /// values. It is added, multiplied and compared as it should; divided and turned into a float only up to 2^63 - 1.</summary>
-    static bool IsLargest(TypeInfo t) => t.IsWhole && t.Size == 8 && !t.IsSigned;
-
-    /// <summary>An unsigned number of 64 bits moved to where the signed ones begin, so the two are in the same order.</summary>
-    Val InOrder(Val v)
-    {
-        var d = Alloc(ScalarType(Sc.I64));
-        Op(Graph.Op.AddI64, d, v, Whole(Sc.I64, long.MinValue));
-        return d;
-    }
-
-    /// <summary>A vector's length, a number's distance from nought, or two vectors' dot product.</summary>
-    Val Measured(Node n, string op)
-    {
-        var vt = Type(cat.OperandType(f, n));
-        int k = Floats(vt, api);
-        if (k == 0)
-        {
-            if (op != "length" || Class(vt) is not (Sc.F32 or Sc.F64)) throw Error($"{op} wants a vector, not a {vt.Name}");
-            var l = Alloc(vt);
-            Op(Enum.Parse<Op>("Abs" + Class(vt)), l, Input(n, "a", vt));
-            return l;
-        }
-        var d = Alloc(Type(api.Float));
-        if (op == "dot") Op(Graph.Op.VDot, d, Input(n, "a", vt), Input(n, "b", vt), k);
-        else Op(Graph.Op.VLen, d, Input(n, "a", vt), k);
-        return d;
-    }
-
-    Val FloatMath(Node n, string op, string name, TypeInfo t)
-    {
-        Sc c = Class(t);
-        var r = Alloc(t);
-        var x = Input(n, "a", t);
-        switch (op)
-        {
-            case "add" or "sub" or "mul" or "div" or "min" or "max": Op(Enum.Parse<Op>(name + c), r, x, Input(n, "b", t)); break;
-            case "scale": Op(Enum.Parse<Op>("Mul" + c), r, x, Input(n, "b", t)); break;
-            case "neg" or "abs" or "sqrt" or "floor" or "ceil": Op(Enum.Parse<Op>(name + c), r, x); break;
-            default: throw Error($"{op} does not work on a {t.Name}");
-        }
-        return r;
-    }
-
-    Val WholeMath(Node n, string op, string name, TypeInfo t)
-    {
-        Sc c = Class(t);
-        if (op is "floor" or "ceil" || op == "abs" && !t.IsSigned) return Input(n, "a", t);
-        if (op == "scale")
-        {
-            // By a float, so half of 10 is 5; a double holds every whole number of 53 bits.
-            var number = Type(api.Double);
-            var scaled = Alloc(number);
-            Op(Graph.Op.MulF64, scaled, Cast(Input(n, "a", t), number), Cast(Input(n, "b", Type(api.Float)), number));
-            return Cast(scaled, t);
-        }
-        var x = Worked(Input(n, "a", t));
-        var r = Alloc(ScalarType(c));
-        switch (op)
-        {
-            case "min" or "max" when IsLargest(t):
-            {
-                var y = Input(n, "b", t);
-                var (first, done) = (Alloc(Type(api.Bool)), new Label());
-                Op(Graph.Op.LtI64, first, InOrder(x), InOrder(y));
-                Move(r, op == "min" ? x : y);
-                Op(Graph.Op.Jt, first, done);
-                Move(r, op == "min" ? y : x);
-                Bind(done);
-                break;
-            }
-            case "add" or "sub" or "mul" or "div" or "mod" or "min" or "max": Op(Enum.Parse<Op>(name + c), r, x, Worked(Input(n, "b", t))); break;
-            case "neg": Op(Enum.Parse<Op>("Neg" + c), r, x); break;
-            case "abs":
-                Op(Enum.Parse<Op>("Neg" + c), r, x);
-                Op(Enum.Parse<Op>("Max" + c), r, r, x);
-                break;
-            default: throw Error($"{op} does not work on a {t.Name}");
-        }
-        return r with { Type = t };
-    }
+    uint ImportComponent(Node n) => m.Import(ImportKind.Component, api.Component(n.Member)!.Name, "");
 
     /// <summary>A call of the engine's or the graph's: its arguments, then the call; its result's slot, if it gives one.</summary>
     Val? Call(Node n)
     {
         var (ps, res) = cat.Callee(n);
         if (ps.Count > MostParams) throw Error($"{n.Member} takes {ps.Count} values, more than the {MostParams} a call can give");
-        uint target;
-        Op op;
-        if (n.Kind == "graph.call") (target, op) = ((uint)cat.File.Functions.FindIndex(g => g.Name == n.Member), Graph.Op.CallG);
-        else
-        {
-            var fn = api.Function(n.Member)!;
-            (target, op) = (m.Import(ImportKind.Function, fn.Name, Module.Signature(fn.Params.Select(p => p.Type), fn.Result)), fn.TakesTime ? Graph.Op.Await : Graph.Op.Call);
-        }
         // A parameter left unset is given the default the API or the graph's function describes.
         var args = ps.Select(p => Input(n, p.Name, Type(p.Type), p.Default)).ToList();
         Val? r = null;
@@ -448,7 +324,8 @@ sealed partial class FunctionCompiler
                 }
         bool runs = !cat.IsPure(n);
         if (runs) Ran(n);
-        Op(op, [target, r is { Type.Size: > 0 } given ? given : ImageFormat.None, ps.Count, .. args.Select(a => (object)a)]);
+        if (n.Kind == "graph.call") CallTo(Graph.Op.CallG, (uint)cat.File.Functions.FindIndex(g => g.Name == n.Member), args, r);
+        else CallEngine(api.Function(n.Member)!, args, r);
         if (runs && r is { } gave) Seen(n, "value", gave);
         return r;
     }

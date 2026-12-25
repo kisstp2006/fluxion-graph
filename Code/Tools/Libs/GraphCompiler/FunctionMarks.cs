@@ -31,7 +31,7 @@ sealed partial class FunctionCompiler
     }
 
     /// <summary>The node begins, with the inputs it was given.</summary>
-    void Ran(Node n)
+    internal void Ran(Node n)
     {
         Mark(MarkKind.Ran, n.Id, inputs);
         inputs.Clear();

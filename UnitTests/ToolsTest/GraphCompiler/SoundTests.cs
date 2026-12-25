@@ -877,7 +877,10 @@ sealed unsafe partial class SoundTests(World world)
                 var e = Any(entries);
                 var n = Node(f, e.Kind, e.Member, e.Type);
                 if (e.Kind.StartsWith("math.") && random.Next(2) == 0) n.Type = Any(types);
-                if (e.Kind == "flow.sequence") n.Member = random.Next(1, 5).ToString();
+                foreach (var setting in NodeSet.BuiltIn.Find(e.Kind)!.Settings)
+                    if (setting.Type == "ways") n.Member = random.Next(1, 5).ToString();
+                    else if (setting.Type == "pattern") n.Set("pattern", Any<string>(["{a}", "{a:2} and {b} {a}", "no names", "{"]));
+                    else if (random.Next(3) == 0) n.Set("cases", Any<JsonArray>([new(1, 2), new("One", "Many"), new("else"), []]));
                 if (random.Next(12) == 0) (n.Kind, n.Type) = (Any<string>(["reroute", "flow.reroute", "convert"]), n.Type.Length > 0 ? n.Type : Any(types));
             }
             // Each input from an output that fits it, or from any; the run mostly on to a node not reached yet.

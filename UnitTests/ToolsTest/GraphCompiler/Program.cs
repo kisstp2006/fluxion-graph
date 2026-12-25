@@ -442,7 +442,7 @@ static unsafe class Program
 
         // The C# opcodes are the C core's.
         for (var op = Op.Nop; op < Op.Count; op++)
-            Check(GraphRuntime.OpInfo(op).Name?.Replace("_", "") == op.ToString().ToUpperInvariant().Replace("TO", ""), $"opcode {op}");
+            Check(GraphRuntime.OpInfo(op).Name?.Replace("_", "") == op.ToString().Replace("To", "").ToUpperInvariant(), $"opcode {op}");
         Check(GraphRuntime.OpInfo(Op.Count).Name == null, "as many opcodes");
 
         // The instance, then the host, then the VM it runs on.

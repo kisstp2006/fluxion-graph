@@ -30,7 +30,6 @@ sealed class Module(Catalog catalog, bool watched)
     /// the rest go on.</summary>
     public void Lay(List<Problem> problems)
     {
-        int size = 0, align = 1;
         var names = new HashSet<string>();
         foreach (var v in Catalog.File.Variables)
         {
@@ -42,21 +41,40 @@ sealed class Module(Catalog catalog, bool watched)
             Variables[v.Name] = (0, 0, Unknown);
             try
             {
-                var t = Type(v.Type);
-                int a = Math.Clamp(t.Alignment, 1, 16);
-                size = (size + a - 1) & -a;
-                Variables[v.Name] = (Image.Variables.Count, size, t);
-                Image.Variables.Add(new(v.Name, t.Name, (uint)size, (uint)t.Size, v.Default == null ? null : Initial(t, v.Default), v.Exported));
-                size += t.Size;
-                align = Math.Max(align, a);
+                Variables[v.Name] = Add(v.Name, Type(v.Type), v.Default, v.Exported);
             }
             catch (CompileError e)
             {
                 problems.Add(Problem.Of("", 0, $"variable {v.Name}: {e.Words}"));
             }
         }
+    }
+
+    int size, align = 1;
+
+    (int Index, int Offset, TypeInfo Type) Add(string name, TypeInfo t, JsonNode? first, bool isExported, bool isHidden = false)
+    {
+        int a = Math.Clamp(t.Alignment, 1, 16);
+        size = (size + a - 1) & -a;
+        var added = (Image.Variables.Count, size, t);
+        Image.Variables.Add(new(name, t.Name, (uint)size, (uint)t.Size, first == null ? null : Initial(t, first), isExported) { Hidden = isHidden });
+        size += t.Size;
+        align = Math.Max(align, a);
         Image.InstanceSize = (uint)((size + align - 1) & -align);
         Image.InstanceAlign = (uint)align;
+        return added;
+    }
+
+    readonly Dictionary<string, (int Index, int Offset, TypeInfo Type)> kept = [];
+
+    /// <summary>A variable of a node's own, one on each thing the graph is on as the graph's are, which nobody is shown.</summary>
+    public (int Index, int Offset, TypeInfo Type) Kept(string name, TypeInfo t, JsonNode? first)
+    {
+        while (Variables.ContainsKey(name)) name += "'";
+        if (!kept.TryGetValue(name, out var variable)) return kept[name] = Add(name, t, first, false, isHidden: true);
+        if (variable.Type != t) throw new InvalidOperationException($"it keeps {name} as a {variable.Type.Name} and as a {t.Name}");
+        if (first != null) Image.Variables[variable.Index] = Image.Variables[variable.Index] with { Initial = Initial(t, first) };
+        return variable;
     }
 
     /// <summary>What a variable starts as. Its text is named where it goes, in the strings: the VM copies it for each instance.</summary>

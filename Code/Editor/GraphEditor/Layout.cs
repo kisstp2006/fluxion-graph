@@ -60,8 +60,8 @@ public static class Layout
 
     public static Shape ShapeOf(Catalog cat, Function f, Node n)
     {
-        var s = new Shape { Category = Catalog.CategoryOf(n.Kind), Reroute = n.Kind is "reroute" or "flow.reroute", Operator = Catalog.IsOperator(n.Kind) };
-        if (!Catalog.IsKnown(n.Kind))
+        var s = new Shape { Category = cat.CategoryOf(n.Kind), Reroute = n.Kind is "reroute" or "flow.reroute", Operator = cat.IsOperator(n.Kind) };
+        if (!cat.IsKnown(n.Kind))
         {
             // Its pins as its links and values name them, so what it was is still seen.
             s.Known = false;
@@ -90,7 +90,7 @@ public static class Layout
     public static string? ValueText(Catalog cat, Node n, Pin p)
     {
         if (p.Exec || p.Output) return null;
-        if (Catalog.IsSelfUnlessWired(n, p.Name)) return "self";
+        if (cat.IsSelfUnlessWired(n, p.Name)) return "self";
         var v = n.Values.GetValueOrDefault(p.Name) ?? cat.DescribedDefault(n, p.Name) ?? Catalog.DefaultValue(cat.Api.Type(p.Type));
         if (v == null) return null;
         string text = v is JsonArray a ? "(" + string.Join(", ", a.Select(x => x?.ToJsonString() ?? "0")) + ")" : v.ToJsonString();

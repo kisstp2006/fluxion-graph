@@ -12,7 +12,11 @@ public readonly record struct ImportImage(ImportKind Kind, string Name, string S
 public sealed record FunctionImage(string Name, string Signature, uint Flags, uint Event, uint[] Code, uint FrameSize, byte[] Constants,
                                    (uint Offset, uint Size)[] Params, uint ResultSize);
 
-public sealed record VariableImage(string Name, string Type, uint Offset, uint Size, byte[]? Initial, bool Exported);
+public sealed record VariableImage(string Name, string Type, uint Offset, uint Size, byte[]? Initial, bool Exported)
+{
+    /// <summary>What a node keeps, and no variable of the graph's.</summary>
+    public bool Hidden { get; init; }
+}
 
 public sealed class ImageWriter
 {
@@ -113,7 +117,7 @@ public sealed class ImageWriter
             var v = Variables[k];
             Named(at[v.Name]);
             Named(at[v.Type]);
-            Words(v.Offset, v.Size, initial[k], v.Exported ? ImageFormat.VariableExported : 0);
+            Words(v.Offset, v.Size, initial[k], (v.Exported ? ImageFormat.VariableExported : 0) | (v.Hidden ? ImageFormat.VariableHidden : 0));
         }
         Pad(sConstants);
         w.Write(consts.ToArray());

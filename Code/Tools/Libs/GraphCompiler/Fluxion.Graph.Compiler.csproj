@@ -6,9 +6,12 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <IsAotCompatible>true</IsAotCompatible>
     <PackageId>Fluxion.Graph.Compiler</PackageId>
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
     <Description>The graph's file model, its catalog of nodes from a Fluxion Scripting API's description, and the compiler from a graph to the Fluxion Graph VM's image.</Description>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="nodes.json" LogicalName="nodes.json" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../../Core/Graph/Managed/Fluxion.Graph.csproj" />
   </ItemGroup>

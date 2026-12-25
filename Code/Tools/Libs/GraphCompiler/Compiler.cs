@@ -57,10 +57,12 @@ public static class GraphCompiler
 {
     /// <param name="watched">With marks, for <see cref="GraphRuntime.Marked"/> to be told of each node, value and wire of
     /// the instances watched. They cost the others a jump each.</param>
-    public static CompileResult Compile(GraphFile file, ApiDescription api, bool watched = false)
+    /// <param name="nodes">The kinds of nodes there are: the library's own without it, and those of plugins with
+    /// <see cref="NodeSet.With(string, IEnumerable{INodeWriter})"/>. The API's come to them by themselves.</param>
+    public static CompileResult Compile(GraphFile file, ApiDescription api, bool watched = false, NodeSet? nodes = null)
     {
         var result = new CompileResult();
-        var m = new Module(new Catalog(api, file), watched);
+        var m = new Module(new Catalog(api, file, nodes), watched);
         m.Lay(result.Problems);
         var functions = new List<FunctionCompiler>();
         for (int i = 0; i < file.Functions.Count; i++)

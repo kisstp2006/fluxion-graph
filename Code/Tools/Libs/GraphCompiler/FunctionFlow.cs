@@ -53,7 +53,7 @@ sealed class FunctionFlow
     public IEnumerable<Node> After(Node n)
     {
         // The links of a kind that is not known are all there is to go by.
-        if (!Catalog.IsKnown(n.Kind))
+        if (!cat.IsKnown(n.Kind))
         {
             foreach (var l in index.Leaving(n.Id))
                 if (index.Node(l.To.Node) is { } to && cat.FindPin(f, to, l.To.Pin, false) is { Exec: true }) yield return to;
