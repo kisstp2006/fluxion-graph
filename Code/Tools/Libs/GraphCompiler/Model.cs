@@ -34,21 +34,33 @@ public sealed class GraphFile
     public string Doc = "";
     public List<Variable> Variables = [];
     public List<Function> Functions = [];
+    /// <summary>What the file says that this version does not know, by name: written back as it was.</summary>
+    public Dictionary<string, JsonNode?>? Others;
 
     public Function? Function(string name) => Functions.Find(f => f.Name == name);
     public Variable? Variable(string name) => Variables.Find(v => v.Name == name);
 
+    /// <summary>A graph out of its file's text. Text that is no JSON throws a <see cref="JsonException"/>, and what is
+    /// wrong in the JSON a <see cref="FormatException"/> that says where.</summary>
     public static GraphFile Parse(string json)
     {
         using var doc = JsonDocument.Parse(json);
-        var root = doc.RootElement;
-        int version = root.TryGetProperty("fluxion_graph", out var v) ? v.GetInt32() : 0;
-        if (version == 0) throw new FormatException("not a graph: no \"fluxion_graph\"");
+        try { return Read(doc.RootElement); }
+        catch (InvalidOperationException e) { throw new FormatException($"not a graph: {e.Message}", e); }   // Text with half a character in it.
+    }
+
+    static GraphFile Read(JsonElement file)
+    {
+        var root = new FileReader(file);
+        uint version = root.Number("fluxion_graph") ?? throw new FormatException("not a graph: no \"fluxion_graph\"");
         if (version != Version) throw new FormatException($"a graph of format {version}; this reads {Version}");
-        var g = new GraphFile { Name = Str(root, "name"), Doc = Str(root, "doc") };
-        foreach (var e in Items(root, "variables")) g.Variables.Add(Compiler.Variable.Read(e));
-        foreach (var e in Items(root, "functions")) g.Functions.Add(Compiler.Function.Read(e));
-        return g;
+        return new GraphFile
+        {
+            Name = root.Text("name"), Doc = root.Text("doc"),
+            Variables = [.. root.Items("variables", "variable").Select(Compiler.Variable.Read)],
+            Functions = [.. root.Items("functions", "function").Select(Compiler.Function.Read)],
+            Others = root.Others("fluxion_graph", "name", "doc", "variables", "functions"),
+        };
     }
 
     public string Write(bool indented = true)
@@ -66,6 +78,7 @@ public sealed class GraphFile
             w.WriteStartArray("functions");
             foreach (var f in Functions) f.Write(w);
             w.WriteEndArray();
+            WriteOthers(w, Others);
             w.WriteEndObject();
         }
         return Encoding.UTF8.GetString(stream.ToArray());
@@ -77,8 +90,10 @@ public sealed class GraphFile
     internal static IEnumerable<JsonElement> Items(JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Array ? p.EnumerateArray() : [];
 
-    internal static JsonNode? Node(JsonElement e, string name) =>
-        e.TryGetProperty(name, out var p) && p.ValueKind != JsonValueKind.Null ? JsonNode.Parse(p.GetRawText()) : null;
+    internal static void WriteOthers(Utf8JsonWriter w, Dictionary<string, JsonNode?>? others)
+    {
+        foreach (var (name, value) in others ?? []) WriteNode(w, name, value);
+    }
 
     internal static void WriteNode(Utf8JsonWriter w, string name, JsonNode? value)
     {
@@ -97,11 +112,13 @@ public sealed class Variable
     /// <summary>Shown in the Inspector and saved with a scene.</summary>
     public bool Exported;
     public string Doc = "";
+    /// <summary>What the file says that this version does not know, by name: written back as it was.</summary>
+    public Dictionary<string, JsonNode?>? Others;
 
-    internal static Variable Read(JsonElement e) => new()
+    internal static Variable Read(FileReader r) => new()
     {
-        Name = GraphFile.Str(e, "name"), Type = GraphFile.Str(e, "type"), Default = GraphFile.Node(e, "default"),
-        Exported = e.TryGetProperty("exported", out var x) && x.ValueKind == JsonValueKind.True, Doc = GraphFile.Str(e, "doc"),
+        Name = r.Text("name"), Type = r.Text("type"), Default = r.Json("default"), Exported = r.Truth("exported"), Doc = r.Text("doc"),
+        Others = r.Others("name", "type", "default", "exported", "doc"),
     };
 
     internal void Write(Utf8JsonWriter w)
@@ -112,11 +129,13 @@ public sealed class Variable
         if (Default != null) GraphFile.WriteNode(w, "default", Default);
         if (Exported) w.WriteBoolean("exported", true);
         if (Doc.Length > 0) w.WriteString("doc", Doc);
+        GraphFile.WriteOthers(w, Others);
         w.WriteEndObject();
     }
 }
 
-public readonly record struct Param(string Name, string Type);
+/// <summary>What a function of the graph's own takes; <see cref="Default"/> is what a call that leaves it unset gives.</summary>
+public readonly record struct Param(string Name, string Type, JsonNode? Default = null);
 
 public sealed class Function
 {
@@ -136,6 +155,8 @@ public sealed class Function
     public List<Comment> Comments = [];
     /// <summary>The id the next node is given: one is never given twice.</summary>
     public uint NextId = 1;
+    /// <summary>What the file says that this version does not know, by name: written back as it was.</summary>
+    public Dictionary<string, JsonNode?>? Others;
 
     public Node? Node(uint id) => Nodes.Find(n => n.Id == id);
 
@@ -165,20 +186,39 @@ public sealed class Function
         return null;
     }
 
-    internal static Function Read(JsonElement e)
+    internal static Function Read(FileReader r)
     {
+        string kind = r.Text("kind");
         var f = new Function
         {
-            Name = GraphFile.Str(e, "name"), Event = GraphFile.Str(e, "event"), Result = GraphFile.Str(e, "result"), Doc = GraphFile.Str(e, "doc"),
-            Kind = GraphFile.Str(e, "kind") switch { "hook" => FunctionKind.Hook, "handler" => FunctionKind.Handler, _ => FunctionKind.Function },
+            Name = r.Text("name"), Event = r.Text("event"), Result = r.Text("result"), Doc = r.Text("doc"),
+            Kind = kind switch
+            {
+                "hook" => FunctionKind.Hook,
+                "handler" => FunctionKind.Handler,
+                "function" or "" => FunctionKind.Function,
+                _ => throw new FormatException($"function {r.Text("name")}: of a kind this version does not know: {kind}"),
+            },
+            Params = [.. r.Items("params", "parameter").Select(p => new Param(p.Text("name"), p.Text("type"), p.Json("default")))],
+            Locals = [.. r.Items("locals", "local").Select(Variable.Read)],
+            Nodes = [.. r.Items("nodes", "node").Select(Compiler.Node.Read)],
+            Links = [.. r.Items("links", "link").Select(l => new Link(End.Read(l.Part("from")), End.Read(l.Part("to"))))],
+            Comments = [.. r.Items("comments", "comment").Select(Comment.Read)],
+            Others = r.Others("name", "kind", "event", "result", "doc", "params", "locals", "nodes", "links", "comments", "next_id"),
         };
-        foreach (var p in GraphFile.Items(e, "params")) f.Params.Add(new(GraphFile.Str(p, "name"), GraphFile.Str(p, "type")));
-        foreach (var l in GraphFile.Items(e, "locals")) f.Locals.Add(Variable.Read(l));
-        foreach (var n in GraphFile.Items(e, "nodes")) f.Nodes.Add(Compiler.Node.Read(n));
-        foreach (var l in GraphFile.Items(e, "links")) f.Links.Add(new(End.Read(l.GetProperty("from")), End.Read(l.GetProperty("to"))));
-        foreach (var c in GraphFile.Items(e, "comments")) f.Comments.Add(Comment.Read(c));
-        f.NextId = e.TryGetProperty("next_id", out var id) ? id.GetUInt32() : (f.Nodes.Count == 0 ? 1 : f.Nodes.Max(n => n.Id) + 1);
+        f.NextId = Math.Max(r.Number("next_id") ?? 1, f.Unused());
         return f;
+    }
+
+    /// <summary>A number no node has: one above the highest, or the first that is free if the highest is the last there is.</summary>
+    uint Unused()
+    {
+        uint highest = Nodes.Count == 0 ? 0 : Nodes.Max(n => n.Id);
+        if (highest < uint.MaxValue) return highest + 1;
+        var taken = Nodes.Select(n => n.Id).ToHashSet();
+        uint free = 1;
+        while (taken.Contains(free)) free++;
+        return free;
     }
 
     internal void Write(Utf8JsonWriter w)
@@ -195,6 +235,7 @@ public sealed class Function
                 w.WriteStartObject();
                 w.WriteString("name", p.Name);
                 w.WriteString("type", p.Type);
+                if (p.Default != null) GraphFile.WriteNode(w, "default", p.Default);
                 w.WriteEndObject();
             }
             w.WriteEndArray();
@@ -226,6 +267,7 @@ public sealed class Function
             w.WriteEndArray();
         }
         w.WriteNumber("next_id", NextId);
+        GraphFile.WriteOthers(w, Others);
         w.WriteEndObject();
     }
 }
@@ -244,6 +286,8 @@ public sealed class Node
     public string Type = "";
     /// <summary>What its inputs no link feeds are given, by pin.</summary>
     public Dictionary<string, JsonNode?> Values = [];
+    /// <summary>What the file says that this version does not know, by name: written back as it was.</summary>
+    public Dictionary<string, JsonNode?>? Others;
 
     public Node Set(string pin, JsonNode? value)
     {
@@ -251,13 +295,14 @@ public sealed class Node
         return this;
     }
 
-    internal static Node Read(JsonElement e)
+    internal static Node Read(FileReader r)
     {
-        var n = new Node { Id = e.GetProperty("id").GetUInt32(), Kind = GraphFile.Str(e, "kind"), Member = GraphFile.Str(e, "member"), Type = GraphFile.Str(e, "type") };
-        if (e.TryGetProperty("at", out var at) && at.ValueKind == JsonValueKind.Array && at.GetArrayLength() == 2)
-            n.At = (at[0].GetSingle(), at[1].GetSingle());
-        if (e.TryGetProperty("values", out var vs) && vs.ValueKind == JsonValueKind.Object)
-            foreach (var p in vs.EnumerateObject()) n.Values[p.Name] = p.Value.ValueKind == JsonValueKind.Null ? null : JsonNode.Parse(p.Value.GetRawText());
+        var n = new Node
+        {
+            Id = r.NeededNumber("id"), Kind = r.NeededText("kind"), At = r.Pair("at"), Member = r.Text("member"), Type = r.Text("type"),
+            Others = r.Others("id", "kind", "at", "member", "type", "values"),
+        };
+        foreach (var (pin, value) in r.Members("values")) n.Values[pin] = value;
         return n;
     }
 
@@ -278,6 +323,7 @@ public sealed class Node
             foreach (var (pin, value) in Values) GraphFile.WriteNode(w, pin, value);
             w.WriteEndObject();
         }
+        GraphFile.WriteOthers(w, Others);
         w.WriteEndObject();
     }
 }
@@ -287,7 +333,7 @@ public readonly record struct Link(End From, End To);
 
 public readonly record struct End(uint Node, string Pin)
 {
-    internal static End Read(JsonElement e) => new(e.GetProperty("node").GetUInt32(), GraphFile.Str(e, "pin"));
+    internal static End Read(FileReader r) => new(r.NeededNumber("node"), r.NeededText("pin"));
 
     internal void Write(Utf8JsonWriter w, string name)
     {
@@ -303,14 +349,11 @@ public sealed class Comment
 {
     public (float X, float Y) At, Size;
     public string Text = "";
+    /// <summary>What the file says that this version does not know, by name: written back as it was.</summary>
+    public Dictionary<string, JsonNode?>? Others;
 
-    internal static Comment Read(JsonElement e)
-    {
-        var c = new Comment { Text = GraphFile.Str(e, "text") };
-        if (e.TryGetProperty("at", out var a)) c.At = (a[0].GetSingle(), a[1].GetSingle());
-        if (e.TryGetProperty("size", out var s)) c.Size = (s[0].GetSingle(), s[1].GetSingle());
-        return c;
-    }
+    internal static Comment Read(FileReader r) =>
+        new() { At = r.Pair("at"), Size = r.Pair("size"), Text = r.Text("text"), Others = r.Others("at", "size", "text") };
 
     internal void Write(Utf8JsonWriter w)
     {
@@ -324,6 +367,7 @@ public sealed class Comment
         w.WriteNumberValue(Size.Y);
         w.WriteEndArray();
         w.WriteString("text", Text);
+        GraphFile.WriteOthers(w, Others);
         w.WriteEndObject();
     }
 }
