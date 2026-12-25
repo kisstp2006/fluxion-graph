@@ -315,15 +315,14 @@ dispatch:
         NEXT();
     }
 
-#define RARE(name, words)                                          \
-    CASE(name) {                                                    \
-        CALLING_OUT();                                              \
-        if (FX_UNLIKELY(!work_out(st, u, inst, base, fo, ip))) goto raised; \
-        ip += (words);                                              \
-        NEXT();                                                     \
+    /* One body for all of them: with one for each, calls took a third longer. */
+    CASE(NOW) CASE(RAND) CASE(THERE) CASE(EQ_TEXT) CASE(TEXT_OF) CASE(JOIN) CASE(CALC_F32) CASE(CALC_F64) {
+        CALLING_OUT();
+        const uint32_t length = work_out(st, u, inst, base, fo, ip);
+        if (FX_UNLIKELY(!length)) goto raised;
+        ip += length;
+        NEXT();
     }
-    RARE(NOW, 2) RARE(RAND, 2) RARE(THERE, 3) RARE(EQ_TEXT, 4) RARE(TEXT_OF, 4) RARE(JOIN, 3 + ip[2]) RARE(CALC_F32, 5) RARE(CALC_F64, 5)
-#undef RARE
 
 #if !THREADED
     }

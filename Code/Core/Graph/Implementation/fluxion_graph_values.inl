@@ -145,34 +145,35 @@ CALC(calculate_f32, float, f)
 CALC(calculate_f64, double, )
 #undef CALC
 
-/* One of these at ip; false if it raised. */
-static FX_NOINLINE bool work_out(vm_stack *st, unit *u, const fx_graph_instance *inst, uint8_t *base, uint32_t fo, const uint32_t *ip) {
+/* One of these at ip: how long it is, or 0 if it raised. */
+static FX_NOINLINE uint32_t work_out(vm_stack *st, unit *u, const fx_graph_instance *inst, uint8_t *base, uint32_t fo, const uint32_t *ip) {
     uint8_t *f = base + fo + sizeof(frame_head), *to = f + ip[1];
     fx_graph_runtime *rt = u->rt;
+    const uint32_t length = 1 + fx_graph_op_operands(ip[0]) + (ip[0] == FX_GRAPH_OP_JOIN ? ip[2] : 0);
     const uint32_t function = ((const frame_head *)(base + fo))->function, pc = (uint32_t)(ip - (u->code + u->fns[function].code));
     switch (ip[0]) {
-    case FX_GRAPH_OP_NOW: st_f64(to, inst->clock ? inst->clock->seconds : 0); return true;
-    case FX_GRAPH_OP_RAND: st_f64(to, (double)(chance(rt) >> 11) * 0x1p-53); return true;
+    case FX_GRAPH_OP_NOW: st_f64(to, inst->clock ? inst->clock->seconds : 0); return length;
+    case FX_GRAPH_OP_RAND: st_f64(to, (double)(chance(rt) >> 11) * 0x1p-53); return length;
     case FX_GRAPH_OP_THERE: {
         const uint64_t thing = thing_of(inst, f, ip[2]);
         *to = thing && (!rt->there || rt->there(rt->there_context, thing));
-        if (FX_LIKELY(!fx_scripting_raised())) return true;
+        if (FX_LIKELY(!fx_scripting_raised())) return length;
         locate_raise(u, function, pc);
-        return false;
+        return 0;
     }
     case FX_GRAPH_OP_EQ_TEXT: {
         fx_reflect_str a, b;
         memcpy(&a, f + ip[2], sizeof a);
         memcpy(&b, f + ip[3], sizeof b);
         *to = a.len == b.len && (!a.len || memcmp(a.ptr, b.ptr, a.len) == 0);
-        return true;
+        return length;
     }
     case FX_GRAPH_OP_CALC_F32:
         st_f32(to, calculate_f32(ip[4], ld_f32(f + ip[2]), ld_f32(f + ip[3])));
-        return true;
+        return length;
     case FX_GRAPH_OP_CALC_F64:
         st_f64(to, calculate_f64(ip[4], ld_f64(f + ip[2]), ld_f64(f + ip[3])));
-        return true;
+        return length;
     case FX_GRAPH_OP_TEXT_OF: {
         const fx_reflect_type *t = u->socket_types[ip[2]];
         const uint8_t *value = f + u->sockets[ip[2]].offset;
@@ -183,7 +184,7 @@ static FX_NOINLINE bool work_out(vm_stack *st, unit *u, const fx_graph_instance 
         if (FX_UNLIKELY(!o.at)) break;
         put_value(&o, t, value, ip[3]);
         memcpy(to, &(fx_reflect_str){o.at, len}, sizeof(fx_reflect_str));
-        return true;
+        return length;
     }
     case FX_GRAPH_OP_JOIN: {
         size_t len = 0;
@@ -196,10 +197,10 @@ static FX_NOINLINE bool work_out(vm_stack *st, unit *u, const fx_graph_instance 
             if (s.len) put(&o, s.ptr, s.len);
         }
         memcpy(to, &(fx_reflect_str){o.at, len}, sizeof(fx_reflect_str));
-        return true;
+        return length;
     }
-    default: return true;
+    default: return length;
     }
     raise_at_node(u, function, pc, FX_GRAPH_ERROR_OUT_OF_MEMORY, "no memory for text");
-    return false;
+    return 0;
 }
