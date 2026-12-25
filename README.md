@@ -65,15 +65,27 @@ host.CallHook(mover, update, (void*)onHero.Pointer, args);
 vm.Tick(dt);                                                // the calls that wait go on
 ```
 
+A host with several worlds gives each a clock, so that a wait counts its own
+world's time; one whose objects can be switched off says which may run:
+
+```csharp
+using var clock = vm.CreateClock();
+using var onHero = vm.CreateInstance(mover, heroHandle, clock);
+onHero.Owner = hero;
+clock.BeginFrame();                                         // what waits from here on is not due in this frame
+// ... the frame's hooks and events ...
+clock.Tick(dt, on => ((Hero)on.Owner!).IsOn);               // off: its waits stand still
+```
+
 ```c
 fx_graph_runtime *vm;
 fx_graph_runtime_create(host, NULL, &vm);               /* images ending in .fxgb */
 uint64_t door;
 fx_scripting_host_load(host, "res://door.fxgb", 15, image, size, &door);
 fx_graph_instance *on_door;
-fx_graph_instance_create(vm, door, entity, &on_door);
+fx_graph_instance_create(vm, door, entity, NULL, &on_door);
 fx_scripting_host_call_hook(host, door, update, on_door, args, NULL);
-fx_graph_tick(vm, dt);
+fx_graph_tick(vm, NULL, dt, NULL, NULL);                /* the calls that wait go on */
 ```
 
 ```c3
@@ -111,7 +123,23 @@ host.call_hook(door, update, (void*)on_door, { &dt })!;
   float, double, bool, and vectors of 2 to 4 floats); an engine function is
   called straight through its pointer.
 - **A wait costs nothing until it waits.** A call that waits takes its
-  frames off the stack into a fiber, which `tick` puts back.
+  frames off the stack into a fiber, which `tick` puts back, in the order
+  the calls began waiting. It belongs to its instance and to the instance's
+  clock: it goes when the instance, its code or the clock goes, and a reload
+  says how many it ended.
+- **There are five ways to wait**: for seconds (`flow.wait`), for the next
+  frame (`flow.next_frame`), until something is so (`flow.wait_until`, asked in
+  each frame from the next one on), for an event with a limit or none
+  (`event.wait`, which goes on at `came` or at `late`), and for an engine
+  function that takes time.
+- **An engine function may take time.** One added with
+  `ApiDescription.TakesTimeFlag` may ask `GraphRuntime.Later` for a number and
+  return; `Finish` with that number gives its result, `Fail` an error at the
+  node. One that is done at once just gives its result, and the graph does not
+  wait. All of it is on the thread that ticks.
+- **Who calls a graph's function from outside** gets nothing at once from one
+  that waits; `GraphInstance.Call` tells it the result once it is there, or
+  that it never comes.
 - **Text is kept where it is used.** A text constant points into the
   image. Text an engine function gives, a call is given or a variable is
   read as is copied onto the thread's text, which lasts until the next
@@ -157,6 +185,13 @@ in its `Outcome`.
 | a wait and its resume | 41.7 ns |
 | an image loaded and verified | 7.1 us |
 
+A tick goes over every call that waits: ten thousand of them, none due, took
+0.03 to 0.05 ms, timed while other programs kept the computer busy. When a C#
+host is asked for each whether it may run it took 0.15 ms at best and 0.8 to
+0.9 ms in the middle, the price of reaching ten thousand objects. The wait and
+its resume in the table were timed before a wait belonged to its instance and
+a clock; in turns, that made it 1.3 to 1.6 times as long.
+
 Each instruction ends in a jump of its own to the next one's code, so the
 processor predicts each from the one before it. Clang shares one jump among
 all instructions unless it is told to copy jumps with more than 16 targets;
@@ -183,8 +218,8 @@ editor are plain C#. Their dependencies are fetched by the build.
 
 | Folder | What is in it |
 | --- | --- |
-| `UnitTests/CoreTest/Graph/` | The C and C3 tests, on images laid out by hand. |
-| `UnitTests/ToolsTest/GraphCompiler/` | An API given from C#, a graph built, written and read back, compiled, loaded and run: hooks, a loop, a handler, a wait, a method on its object, vectors, an error at its node, a trace, a reload. Rings, thousands of nodes in a row, broken files, numbers of every size against C#, every problem at once, and three thousand graphs put together at random, those that compile loaded and run. |
+| `UnitTests/CoreTest/Graph/` | The C and C3 tests, on images laid out by hand; all that waits, by itself and at random beside a list of what must go on when. |
+| `UnitTests/ToolsTest/GraphCompiler/` | An API given from C#, a graph built, written and read back, compiled, loaded and run: hooks, a loop, a handler, a wait, a method on its object, vectors, an error at its node, a trace, a reload. Rings, thousands of nodes in a row, broken files, numbers of every size against C#, every problem at once, and three thousand graphs put together at random, those that compile loaded and run, what they wait for coming or not. |
 | `UnitTests/EditorTest/GraphEditor/` | The editor without a window: frames read back as commands, and the pointer and keys acting on a graph. |
 | `Tools/Bench/` | The benchmark. |
 
@@ -193,7 +228,7 @@ zig build test                          # the C tests
 zig build bench                         # the VM timed
 zig build test-c3 -Dc3c=<c3c>           # the C3 module
 zig build test-managed                  # the C# layer and the compiler (.NET 10)
-zig build test-managed -- NumbersOfEverySizeTest SpeedOfCompilingTest   # some of its tests by name, with their times
+zig build test-managed -- NumbersOfEverySizeTest SpeedOfWaitingTest   # some of its tests by name, with their times
 zig build test-editor -Deditor          # the editor; -- picture.png draws one
 ```
 

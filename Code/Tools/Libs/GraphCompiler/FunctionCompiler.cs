@@ -392,6 +392,34 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
                 Op(Graph.Op.Wait, Input(n, "seconds", Type(api.Float)));
                 Then(() => Chain(n, "then", k));
                 break;
+            case "flow.next_frame":
+                Op(Graph.Op.Wait, Whole(Sc.F32, 0));
+                Then(() => Chain(n, "then", k));
+                break;
+            case "flow.wait_until":
+            {
+                // A frame first: one that is so already, in a loop, would never let the game go on.
+                var again = new Label();
+                Bind(again);
+                Op(Graph.Op.Wait, Whole(Sc.F32, 0));
+                Op(Graph.Op.Jf, Input(n, "condition", Type(api.Bool)), again);
+                Then(() => Chain(n, "then", k));
+                break;
+            }
+            case "event.wait":
+            {
+                var e = api.Events[n.Member];
+                uint im = m.Import(ImportKind.Event, e.Name, e.Payload);
+                bool limited = nodes.Into(n.Id, "seconds") != null || n.Values.GetValueOrDefault("seconds") != null;
+                object seconds = limited ? Input(n, "seconds", Type(api.Float)) : ImageFormat.None;
+                object payload = flow!.IsRead(new(n.Id, "payload")) ? Output(n, "payload", Type(e.Payload)) : ImageFormat.None;
+                var (came, late) = (Alloc(Type(api.Bool)), new Label());
+                Op(Graph.Op.Hear, im, seconds, came, payload);
+                Op(Graph.Op.Jf, came, late);
+                Then(() => Chain(n, "came", k),
+                     () => { Bind(late); Chain(n, "late", k); });
+                break;
+            }
             case "flow.branch":
             {
                 var no = new Label();
@@ -465,7 +493,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
         "call" when api.Function(n.Member) == null => $"the engine has no function called {n.Member}",
         "graph.call" when cat.File.Function(n.Member) == null => $"the graph has no function called {n.Member}",
         "graph.call" when cat.File.Function(n.Member)!.Kind != FunctionKind.Function => $"{n.Member} is the engine's to call",
-        "event.emit" when !api.Events.ContainsKey(n.Member) => $"the engine has no event called {n.Member}",
+        "event.emit" or "event.wait" when !api.Events.ContainsKey(n.Member) => $"the engine has no event called {n.Member}",
         "var.get" or "var.set" when !m.Variables.ContainsKey(n.Member) => $"no variable called {n.Member}",
         "local.get" or "local.set" when !locals.ContainsKey(n.Member) => $"no local called {n.Member}",
         _ => null,

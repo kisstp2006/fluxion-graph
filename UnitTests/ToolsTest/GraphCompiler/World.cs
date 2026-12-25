@@ -45,7 +45,12 @@ sealed unsafe class World : IDisposable
     public readonly ScriptHost Host;
     public readonly GraphRuntime Vm;
     public readonly ApiDescription Api;
-    public readonly uint RunHook, AskHook, DirtyHook;
+    public readonly uint RunHook, AskHook, DirtyHook, HitEvent, NamedEvent;
+    public readonly ScriptEvents Events;
+
+    static GraphRuntime? ticked;
+    /// <summary>The numbers "load" and "rest" are to be finished by, in the order they were called.</summary>
+    public static readonly List<ulong> Unfinished = [];
 
     /// <summary>What "keep" and "keep_text" were given since it was last cleared.</summary>
     public List<string> Kept => kept;
@@ -62,9 +67,11 @@ sealed unsafe class World : IDisposable
         api.AddFunction(new("give", &Give, i32, [i32], ["x"]));
         api.AddFunction(new("give_text", &GiveText, text, [i32], ["id"]));
         api.AddFunction(new("add", &Add, f32, [f32, f32], ["a", "b"], flags: ApiDescription.PureFlag));
+        api.AddFunction(new("load", &Load, text, [i32], ["id"], flags: ApiDescription.TakesTimeFlag));
+        api.AddFunction(new("rest", &Rest, default, [], flags: ApiDescription.TakesTimeFlag));
         api.AddFunction(new("turn", &Turn, point, [point], ["point"]));
-        api.AddEvent("hit", f32);
-        api.AddEvent("named", label);
+        HitEvent = api.AddEvent("hit", f32);
+        NamedEvent = api.AddEvent("named", label);
         // Events are where the description takes the enums from.
         api.AddEvent("e1", types.Enum<Byte1>());
         api.AddEvent("e2", types.Enum<SByte1>());
@@ -84,9 +91,9 @@ sealed unsafe class World : IDisposable
         RunHook = api.AddHook("run");
         AskHook = api.AddHook("ask", i32);
         DirtyHook = api.AddHook("dirty");
-        events = new(api);
+        Events = events = new(api);
         Host = new(api, events);
-        Vm = new(Host, "graph", [GraphFile.Extension], budget: Budget);
+        Vm = ticked = new(Host, "graph", [GraphFile.Extension], budget: Budget);
         Api = ApiDescription.Parse(api.Describe());
     }
 
@@ -134,6 +141,22 @@ sealed unsafe class World : IDisposable
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static void Add(void* context, void** args, void* result) => *(float*)result = *(float*)args[0] + *(float*)args[1];
+
+    /// <summary>Text that is there later.</summary>
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void Load(void* context, void** args, void* result) => Unfinished.Add(ticked!.Later());
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void Rest(void* context, void** args, void* result) => Unfinished.Add(ticked!.Later());
+
+    /// <summary>"load" done, the oldest first, with this text.</summary>
+    public bool FinishLoad(string text)
+    {
+        ulong number = Unfinished[0];
+        Unfinished.RemoveAt(0);
+        var bytes = Encoding.UTF8.GetBytes(text);
+        fixed (byte* p = bytes) return Vm.Finish(number, new ReflectStr(p, (nuint)bytes.Length));
+    }
 
     /// <summary>A quarter turn, its result written before all it was given is read.</summary>
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

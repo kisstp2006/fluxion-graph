@@ -602,6 +602,125 @@ sealed unsafe partial class SoundTests(World world)
         Check(warned.Count == 1 && warned[0].Message.Contains("does not wait"), "a hook that gives a value and waits: " + string.Join("; ", warned));
     }
 
+    /// <summary>The next frame, a condition asked in each, an event that comes or does not, a function that takes time.</summary>
+    void WaysToWaitTest()
+    {
+        var g = Graph(("open", "bool"), ("by", "float"), ("step", "int"), ("note", world.Text));
+        var f = Hook(g, out var last);
+        void Step(int n) => Next(f, ref last, "var.set", "step").Set("value", n);
+        Next(f, ref last, "flow.next_frame");
+        Step(1);
+        f.Link(Node(f, "var.get", "open"), "value", Next(f, ref last, "flow.wait_until"), "condition");
+        Step(2);
+        var loaded = Next(f, ref last, "call", "load").Set("id", 3);
+        f.Link(loaded, "value", Next(f, ref last, "var.set", "note"), "value");
+        Next(f, ref last, "call", "rest");
+        Step(3);
+        // The first time it comes, the second it is too late.
+        var hits = Next(f, ref last, "flow.sequence");
+        for (int i = 0; i < 2; i++)
+        {
+            var hit = Node(f, "event.wait", "hit");
+            if (i == 1) hit.Set("seconds", 0.5);
+            f.Link(hits, i.ToString(), hit, "in");
+            Node came = Node(f, "var.set", "by"), late = Node(f, "var.set", "step").Set("value", 4);
+            f.Link(hit, "came", came, "in");
+            f.Link(hit, "payload", came, "value");
+            f.Link(hit, "late", late, "in");
+        }
+        var compiled = GraphCompiler.Compile(g, world.Api);
+        Check(compiled.Waiting.Contains("run") && compiled.Warnings.Count == 0, "it waits: " + string.Join("; ", compiled.Warnings));
+
+        var on = world.Run(g);
+        int At() => World.Get<int>(on, "step");
+        Check(At() == 0 && world.Vm.Tick(0) == 1 && At() == 1, "the next frame");
+        Check(world.Vm.Tick(1) == 1 && world.Vm.Tick(1) == 1 && At() == 1, "until it is so");
+        bool open = true;
+        on.Set("open", &open);
+        Check(world.Vm.Tick(0) == 1 && At() == 2 && world.Vm.Tick(100) == 0, "it is so, and what takes time is not done");
+        Check(world.FinishLoad("a file") && At() == 2 && world.Vm.Tick(0) == 1 && World.Get<ReflectStr>(on, "note").ToString() == "a file" && At() == 2, "done, with its text");
+        Check(world.Vm.Finish(World.Unfinished[0]) && !world.Vm.Finish(World.Unfinished[0]) && world.Vm.Tick(0) == 1 && At() == 3, "one that gives nothing");
+        World.Unfinished.Clear();
+        float by = 2.5f;
+        Check(world.Vm.Tick(1e6) == 0, "an event without a limit");
+        world.Events.Emit(world.HitEvent, &by);
+        Check(world.Vm.Tick(0) == 1 && World.Get<float>(on, "by") == 2.5f && At() == 3, "it came");
+        Check(world.Vm.Tick(0.4) == 0 && world.Vm.Tick(0.2) == 1 && At() == 4 && world.Vm.Waiting == 0, "it is too late");
+        Check(string.Join(",", world.Vm.EventsWaitedFor(on.Module)) == "hit", "the events it waits for");
+        on.Dispose();
+
+        // One already so, in a loop without end, still lets each frame pass.
+        g = Graph(("step", "int"));
+        f = Hook(g, out last);
+        var loop = Next(f, ref last, "flow.while").Set("condition", true);
+        f.Link(loop, "body", Node(f, "flow.wait_until").Set("condition", true), "in");
+        on = world.Run(g);
+        Check(world.Vm.Tick(0) == 1 && world.Vm.Waiting == 1, "one that is so already");
+        on.Dispose();
+        Check(world.Vm.Waiting == 0, "it goes with its instance");
+
+        // What it waits for fails: an error at the node.
+        g = Graph(("step", "int"));
+        f = Hook(g, out last);
+        var fails = Next(f, ref last, "call", "rest");
+        on = world.Run(g);
+        Check(world.Vm.Fail(World.Unfinished[0], "no disk") && world.Host.Diagnostics(on.Module) is [.., { Message: "no disk" } said] && said.Line == fails.Id, "it failed");
+        World.Unfinished.Clear();
+        on.Dispose();
+    }
+
+    /// <summary>Two worlds, one of them standing still, from C#.</summary>
+    void ClocksTest()
+    {
+        var g = Graph(("step", "int"));
+        var f = Hook(g, out var last);
+        Next(f, ref last, "flow.wait").Set("seconds", 1);
+        Next(f, ref last, "var.set", "step").Set("value", 1);
+        ulong module = world.Load(GraphCompiler.Compile(g, world.Api).Image!);
+        using GraphClock first = world.Vm.CreateClock(), second = world.Vm.CreateClock();
+        GraphInstance Start(GraphClock? clock, object? owner = null)
+        {
+            var on = world.Vm.CreateInstance(module, clock: clock);
+            on.Owner = owner;
+            world.Host.CallHook(module, world.RunHook, (void*)on.Pointer);
+            return on;
+        }
+        using GraphInstance a = Start(first, "a"), b = Start(second), own = Start(null);
+        Check(first.Tick(0.6) == 0 && second.Tick(0.6) == 0 && world.Vm.Tick(0.6) == 0, "each its own time");
+        Check(second.Tick(0.6) == 1 && World.Get<int>(b, "step") == 1 && World.Get<int>(a, "step") == 0, "the one that is over");
+        Check(first.Tick(9, on => (string?)on.Owner != "a") == 0 && first.Tick(0.3, on => on == a) == 0 && first.Tick(0.2, _ => true) == 1, "one that stands still");
+        first.BeginFrame();
+        using var next = Start(first);
+        Check(first.Tick(5) == 0 && first.Tick(5) == 1, "what began in the frame");
+        using var throws = Start(first);
+        string said = "";
+        try { first.Tick(5, _ => throw new InvalidOperationException("asked")); }
+        catch (InvalidOperationException e) { said = e.Message; }
+        Check(said == "asked" && first.Tick(5, _ => true) == 1, "what it throws comes out, and nothing went on");
+        world.Vm.Tick(1);
+    }
+
+    /// <summary>Who calls from outside is told of the result once it is there.</summary>
+    void ResultAfterAWaitTest()
+    {
+        var g = Graph(("step", "int"));
+        var f = new Function { Name = "later", Kind = FunctionKind.Function, Result = "int" };
+        g.Functions.Add(f);
+        var last = f.Add("entry");
+        Next(f, ref last, "flow.next_frame");
+        Next(f, ref last, "return").Set("value", 42);
+        ulong module = world.Load(GraphCompiler.Compile(g, world.Api).Image!);
+        var on = world.Vm.CreateInstance(module);
+        List<(GraphOutcome, int)> ends = [];
+        void Ended(GraphOutcome how, nint result) => ends.Add((how, result == 0 ? 0 : *(int*)result));
+        int now = 7;
+        Check(on.Call(world.Host.Entry(module, "later"), null, &now, Ended) == GraphOutcome.Waits && now == 0 && ends.Count == 0, "nothing yet");
+        Check(world.Vm.Tick(0) == 1 && ends is [(GraphOutcome.Returned, 42)], "then the result");
+        on.Call(world.Host.Entry(module, "later"), null, &now, Ended);
+        on.Dispose();
+        Check(ends is [_, (GraphOutcome.Cancelled, 0)], "or that it never comes");
+    }
+
     /// <summary>What a newer editor wrote is in the file still when an older one has written it.</summary>
     void WhatIsNotKnownIsKeptTest()
     {
@@ -649,7 +768,7 @@ sealed unsafe partial class SoundTests(World world)
     void GraphsAtRandomTest()
     {
         const int Graphs = 3000;
-        int compiled = 0;
+        int compiled = 0, wentOn = 0;
         world.Vm.Budget = 500;   // Many of them have loops without an end.
         for (int seed = 0; seed < Graphs; seed++)
         {
@@ -670,10 +789,23 @@ sealed unsafe partial class SoundTests(World world)
                 world.Host.CallHook(module, world.RunHook, (void*)on.Pointer);
                 world.Host.CallHook(module, world.AskHook, (void*)on.Pointer, null, &answer);
             }
+            // What it waits for comes, or does not, in some order.
+            for (int i = 0; i < 4 && world.Vm.Waiting > 0; i++)
+            {
+                float by = i;
+                Label label = new() { Id = i };
+                world.Events.Emit(world.HitEvent, &by);
+                on.Hear(world.NamedEvent, &label);
+                foreach (ulong number in World.Unfinished)
+                    if ((number + (ulong)seed) % 3 != 0) world.Vm.Finish(number);
+                World.Unfinished.Clear();
+                wentOn += world.Vm.Tick(i);
+            }
             on.Dispose();
+            Check(world.Vm.Waiting == 0, "its waits go with it");
             world.Host.Unload(module);
         }
-        world.Vm.Tick(1000);
+        Check(wentOn > Graphs / 10, $"enough of them wait: {wentOn}");
         world.Vm.Budget = World.Budget;
         Check(compiled > Graphs / 10, $"enough of them compile: {compiled} of {Graphs}");
     }
@@ -749,5 +881,37 @@ sealed unsafe partial class SoundTests(World world)
             Array.Sort(times);
             Console.WriteLine($"{f.Nodes.Count} nodes, {what}: {times[0]:0.00} ms the fastest, {times[Times / 2]:0.00} ms in the middle");
         }
+    }
+
+    /// <summary>Told, not checked, and only when asked for by name: a frame's tick of a world where ten thousand calls wait
+    /// and none is due.</summary>
+    void SpeedOfWaitingTest()
+    {
+        const int Waits = 10_000, Times = 2000;
+        if (!Environment.GetCommandLineArgs().Contains(nameof(SpeedOfWaitingTest))) return;
+        var g = Graph(("step", "int"));
+        var f = Hook(g, out var last);
+        Next(f, ref last, "flow.wait").Set("seconds", 1e9);
+        ulong module = world.Load(GraphCompiler.Compile(g, world.Api).Image!);
+        using var clock = world.Vm.CreateClock();
+        var instances = new GraphInstance[Waits];
+        for (int i = 0; i < Waits; i++)
+        {
+            instances[i] = world.Vm.CreateInstance(module, clock: clock);
+            world.Host.CallHook(module, world.RunHook, (void*)instances[i].Pointer);
+        }
+        foreach (var (what, mayRun) in new (string, Func<GraphInstance, bool>?)[] { ("nobody asked", null), ("each asked for", on => on.Owner == null) })
+        {
+            var times = new double[Times];
+            for (int i = 0; i < Times; i++)
+            {
+                var watch = Stopwatch.StartNew();
+                clock.Tick(0.01, mayRun);
+                times[i] = watch.Elapsed.TotalMilliseconds;
+            }
+            Array.Sort(times);
+            Console.WriteLine($"{Waits} waits, {what}: {times[0]:0.000} ms the fastest, {times[Times / 2]:0.000} ms in the middle");
+        }
+        foreach (var on in instances) on.Dispose();
     }
 }

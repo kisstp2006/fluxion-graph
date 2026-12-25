@@ -32,7 +32,9 @@ public sealed record FunctionInfo(string Name, string Doc, List<ParamInfo> Param
     /// <summary>The class a method is of; its handle is its first parameter.</summary>
     public string Class { get; init; } = "";
     /// <summary>One with no effect: a node of it has no run pins, and is worked out where its value is wanted.</summary>
-    public bool Pure => (Flags & ApiDescription.PureFlag) != 0;
+    public bool Pure => (Flags & ApiDescription.PureFlag) != 0 && !TakesTime;
+    /// <summary>One that may be done only later: the graph waits at it, and has its result then.</summary>
+    public bool TakesTime => (Flags & ApiDescription.TakesTimeFlag) != 0;
 }
 
 public sealed record EventInfo(string Name, string Doc, string Payload);
@@ -45,6 +47,9 @@ public sealed class ApiDescription
 {
     /// <summary>The flag of a function's that marks it pure, as the graph reads it: the engine sets it on a ScriptFunction.</summary>
     public const uint PureFlag = 1;
+    /// <summary>The flag of one that takes time: called by a graph it may ask <see cref="GraphRuntime.Later"/> for a number
+    /// and be finished by that. Its result is declared as what it gives in the end.</summary>
+    public const uint TakesTimeFlag = 2;
 
     /// <summary>The type of a handle to an engine object: what SELF gives and a method takes first.</summary>
     public string Handle = "";

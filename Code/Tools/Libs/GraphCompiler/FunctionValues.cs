@@ -398,7 +398,7 @@ sealed partial class FunctionCompiler
         else
         {
             var fn = api.Function(n.Member)!;
-            (target, op) = (m.Import(ImportKind.Function, fn.Name, Module.Signature(fn.Params.Select(p => p.Type), fn.Result)), Graph.Op.Call);
+            (target, op) = (m.Import(ImportKind.Function, fn.Name, Module.Signature(fn.Params.Select(p => p.Type), fn.Result)), fn.TakesTime ? Graph.Op.Await : Graph.Op.Call);
         }
         // A parameter left unset is given the default the API or the graph's function describes.
         var args = ps.Select(p => Input(n, p.Name, Type(p.Type), p.Default)).ToList();

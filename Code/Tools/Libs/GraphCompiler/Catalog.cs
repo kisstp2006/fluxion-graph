@@ -56,7 +56,8 @@ public sealed class Catalog(ApiDescription api, GraphFile file)
     static readonly HashSet<string> Kinds =
     [
         "entry", "return", "var.get", "var.set", "local.get", "local.set", "literal", "self", "convert", "make", "break", "reroute",
-        "flow.reroute", "flow.branch", "flow.sequence", "flow.while", "flow.for", "flow.wait", "call", "graph.call", "event.emit",
+        "flow.reroute", "flow.branch", "flow.sequence", "flow.while", "flow.for", "flow.wait", "flow.next_frame", "flow.wait_until",
+        "call", "graph.call", "event.emit", "event.wait",
         "logic.and", "logic.or", "logic.xor", "logic.not", .. Binary.Concat(Unary).Concat(["scale", "dot", "length"]).Select(o => "math." + o),
         .. Compares.Select(o => "compare." + o),
     ];
@@ -132,6 +133,12 @@ public sealed class Catalog(ApiDescription api, GraphFile file)
             case "flow.wait":
                 p.AddRange([Pin.RunIn(), Pin.In("seconds", Api.Float), Pin.RunOut()]);
                 break;
+            case "flow.next_frame":
+                p.AddRange([Pin.RunIn(), Pin.RunOut()]);
+                break;
+            case "flow.wait_until":
+                p.AddRange([Pin.RunIn(), Pin.In("condition", Api.Bool), Pin.RunOut()]);
+                break;
             case "call" or "graph.call":
                 var (ps, result) = Callee(n);
                 bool pure = IsPure(n);
@@ -144,6 +151,10 @@ public sealed class Catalog(ApiDescription api, GraphFile file)
                 p.Add(Pin.RunIn());
                 if (Api.Events.TryGetValue(n.Member, out var ev) && ev.Payload.Length > 0) p.Add(Pin.In("payload", ev.Payload));
                 p.Add(Pin.RunOut());
+                break;
+            case "event.wait":
+                p.AddRange([Pin.RunIn(), Pin.In("seconds", Api.Float), Pin.RunOut("came"), Pin.RunOut("late")]);
+                if (Api.Events.TryGetValue(n.Member, out var awaited) && awaited.Payload.Length > 0) p.Add(Pin.Out("payload", awaited.Payload));
                 break;
             default:
                 if (!IsOperator(n.Kind)) break;
@@ -182,6 +193,7 @@ public sealed class Catalog(ApiDescription api, GraphFile file)
             "var.get" or "local.get" => n.Member, "var.set" or "local.set" => "Set " + n.Member,
             "literal" => n.Type, "convert" => "To " + n.Type, "make" => "Make " + n.Type, "break" => "Break " + n.Type,
             "flow.branch" => "Branch", "flow.sequence" => "Sequence", "flow.while" => "While", "flow.for" => "For", "flow.wait" => "Wait",
+            "flow.next_frame" => "Next frame", "flow.wait_until" => "Wait until", "event.wait" => "Wait for " + n.Member,
             "call" or "graph.call" => n.Member, "event.emit" => "Emit " + n.Member,
             _ => Symbols.TryGetValue(op, out var s) ? s : char.ToUpperInvariant(op[0]) + op[1..],
         };
@@ -193,7 +205,7 @@ public sealed class Catalog(ApiDescription api, GraphFile file)
         "entry" or "return" => "Event",
         "var.get" or "var.set" or "local.get" or "local.set" or "self" => "Variable",
         "literal" or "convert" or "make" or "break" => "Value",
-        "call" or "graph.call" or "event.emit" => "Call",
+        "call" or "graph.call" or "event.emit" or "event.wait" => "Call",
         _ => kind.StartsWith("flow.") ? "Flow" : kind.StartsWith("math.") ? "Math" : kind.StartsWith("compare.") || kind.StartsWith("logic.") ? "Logic" : "Other",
     };
 
@@ -201,6 +213,8 @@ public sealed class Catalog(ApiDescription api, GraphFile file)
     public IEnumerable<Entry> Entries(Function f)
     {
         foreach (var k in new[] { "branch", "sequence", "while", "for", "wait" }) yield return new("Flow", char.ToUpperInvariant(k[0]) + k[1..], "flow." + k);
+        yield return new("Flow", "Next frame", "flow.next_frame", Doc: "Goes on in the next frame.");
+        yield return new("Flow", "Wait until", "flow.wait_until", Doc: "Asks in each frame, from the next one, and goes on when the condition is so.");
         yield return new("Flow", "Return", "return");
         foreach (var op in Binary.Concat(Unary).Concat(["scale", "dot", "length"])) yield return new("Math", op, "math." + op);
         foreach (var op in Compares) yield return new("Logic", Symbols[op], "compare." + op);
@@ -224,7 +238,11 @@ public sealed class Catalog(ApiDescription api, GraphFile file)
         }
         foreach (var fn in Api.AllFunctions()) yield return new(fn.Class.Length > 0 ? fn.Class : "Engine", fn.Name, "call", fn.Name, Doc: fn.Doc);
         foreach (var g in File.Functions.Where(g => g.Kind == FunctionKind.Function)) yield return new("Graph", g.Name, "graph.call", g.Name, Doc: g.Doc);
-        foreach (var e in Api.Events.Values) yield return new("Event", "Emit " + e.Name, "event.emit", e.Name, Doc: e.Doc);
+        foreach (var e in Api.Events.Values)
+        {
+            yield return new("Event", "Emit " + e.Name, "event.emit", e.Name, Doc: e.Doc);
+            yield return new("Event", "Wait for " + e.Name, "event.wait", e.Name, Doc: e.Doc);
+        }
     }
 
     /// <summary>What a function takes: a hook's from the API, a handler's payload, or its own.</summary>

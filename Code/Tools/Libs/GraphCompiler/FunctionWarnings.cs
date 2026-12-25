@@ -9,7 +9,13 @@ sealed partial class FunctionCompiler
     /// functions wait is known once every one of them is compiled.</summary>
     public Node? WaitsAt() => flow?.Reached.Find(Waits);
 
-    bool Waits(Node n) => n.Kind == "flow.wait" || n.Kind == "graph.call" && told.Waiting.Contains(n.Member);
+    bool Waits(Node n) => n.Kind switch
+    {
+        "flow.wait" or "flow.next_frame" or "flow.wait_until" or "event.wait" => true,
+        "graph.call" => told.Waiting.Contains(n.Member),
+        "call" => api.Function(n.Member)?.TakesTime ?? false,
+        _ => false,
+    };
 
     /// <summary>What the function is warned of, told once all functions are compiled.</summary>
     public void Warn()
