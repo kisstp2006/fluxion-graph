@@ -68,6 +68,78 @@ and properties without a setter have no set; neither has text lying in a
 component, which the component would not own - a property's setter copies it.
 Lists, maps and fields of single bits are left out.
 
+## Nodes are rows
+
+What a kind of node is, a row of a file says: [`nodes.json`](Code/Tools/Libs/GraphCompiler/nodes.json)
+for the library's own. Most are a formula, and nothing else:
+
+```json
+{ "kind": "math.lerp", "title": "Mix", "group": "Math", "icon": "slidersH", "words": "lerp blend between", "of": ["float", "vector"],
+  "in": [ { "name": "a" }, { "name": "b" }, { "name": "t", "type": "float", "default": 0.5 } ], "out": [ { "name": "value" } ],
+  "is": "a + (b - a) * t" }
+```
+
+A socket without a type is of the one the node works in: that of the first wired
+input that `of` takes (`number`, `whole`, `float`, `vector`, `bool`, `enum`,
+`text`, `any`), or a float. A formula has the inputs' names, numbers, `+ - * / %`,
+comparisons, `&& || !`, `condition ? this : that` with only the one worked out,
+steps before the outcome (`far = length(b - a); far < 1`), `pi`, and `min max abs
+sqrt floor ceil round sign dot length sin cos tan asin acos atan atan2 exp log pow
+int long float double text random now there`. Angles are in radians. A row whose
+sockets have a run (`"type": "run"`) runs and keeps its value; one without is worked out where its
+value is wanted.
+
+What no formula can say is written in C#:
+
+```csharp
+sealed class Countdown : INodeWriter
+{
+    public string Name => "countdown";                         // the row's "writer"
+    public IEnumerable<NodeWay> Run(NodeCode code)
+    {
+        var from = code.Input("from");
+        code.Began();                                          // the inputs are read: who watches is told here
+        var number = code.Room("int");
+        code.Copy(number, from);
+        var (head, turn, done) = (new NodeLabel(), new NodeLabel(), new NodeLabel());
+        code.Place(head);
+        code.JumpUnless(code.WorkOut("number > 0", null, ("number", number)), done);
+        code.Give("number", number);
+        yield return new NodeWay("body", Back: turn, Leave: done);
+        code.Place(turn);
+        code.Copy(number, code.WorkOut("number - 1", null, ("number", number)));
+        code.Jump(head);
+        code.Place(done);
+        yield return "then";
+    }
+}
+
+var nodes = NodeSet.BuiltIn.With(File.ReadAllText("my-nodes.json"), new Countdown());
+var result = GraphCompiler.Compile(file, api, nodes: nodes);   // and new Catalog(api, file, nodes) for the editor
+```
+
+`Kept` and `Keep` are what a node remembers on its thing from one run to the next,
+over a reload too: a variable of the image marked as hidden. A fault in a row is a
+`FormatException` that names the kind; one of a writer is a problem at the node.
+
+An engine adds its own by what its description says. Beside a function, a method,
+an event or a component, `"node"` says how it is shown, and without it the title is
+made of the name's words and the group of its class; `"former"` are names it had
+before, by which older graphs still find it; and `"nodes"` are rows like the above:
+
+```json
+{ "functions": [ { "name": "PlayOneShot", "former": ["PlaySound"],
+                   "node": { "title": "Play a sound", "group": "Sound", "icon": "volumeUp", "words": "audio", "common": true } } ],
+  "nodes": [ { "kind": "engine.half", "title": "Half", "of": ["float"], "in": [ { "name": "a" } ], "out": [ { "name": "value" } ], "is": "a / 2" } ] }
+```
+
+Some nodes have more set on them than their inputs, which the row's `settings`
+name: the number of ways of a *Sequence*, *One after another* or *At random* is
+the node's `member`; the cases of *Choose* are the list `cases` among its values -
+for an enum, by the names of its members, all of them until some are given; the
+`pattern` of *Join texts*, `"{name}: {time:1}"`, has a socket for each name, and
+the number is how many digits stand behind the point.
+
 ## Compiled
 
 ```csharp
@@ -94,6 +166,9 @@ clock.BeginFrame();                                         // what waits from h
 // ... the frame's hooks and events ...
 clock.Tick(dt, on => ((Hero)on.Owner!).IsOn);               // off: its waits stand still
 ```
+
+`vm.IsThere = handle => world.IsAlive(handle)` is what the node *Is there* asks, and
+`vm.Seed` makes chance the same each time, as a replay or a test wants it.
 
 ```c
 fx_graph_runtime *vm;
@@ -193,6 +268,9 @@ the call, as an error at the node. In C it is `fx_graph_set_watch`,
   with the node's id as its line, through the host's diagnostics.
 - **A reload keeps the game.** Instances stay put; their variables are
   carried over by name and type into the new layout.
+- **A value as text** is what a person reads: an enum by its name, a record as
+  `(1, 2)`, a float with as few digits as say it. A sine and its like, text put
+  together and chance are instructions out of the interpreter's way, which it calls.
 - **A component is found anew each time** a node reaches for it, as the engine
   may have moved it since. A plain field is read and set where it lies, and
   nobody is told; a property goes through its calls, which is how a component
@@ -271,8 +349,8 @@ editor are plain C#. Their dependencies are fetched by the build.
 
 | Folder | What is in it |
 | --- | --- |
-| `UnitTests/CoreTest/Graph/` | The C and C3 tests, on images laid out by hand; all that waits, by itself and at random beside a list of what must go on when; components and their fields; marks; and twenty thousand images broken at random. |
-| `UnitTests/ToolsTest/GraphCompiler/` | An API given from C#, a graph built, written and read back, compiled, loaded and run: hooks, a loop, a handler, a wait, a method on its object, vectors, an error at its node, marks, a reload. Components' fields, and what is told of a watched graph, in its order. Rings, thousands of nodes in a row, broken files, numbers of every size against C#, every problem at once, and three thousand graphs put together at random, those that compile loaded and run, what they wait for coming or not, and doing the same with marks as without. |
+| `UnitTests/CoreTest/Graph/` | The C and C3 tests, on images laid out by hand; all that waits, by itself and at random beside a list of what must go on when; components and their fields; marks; text, sines and chance; and twenty thousand images broken at random. |
+| `UnitTests/ToolsTest/GraphCompiler/` | An API given from C#, a graph built, written and read back, compiled, loaded and run: hooks, a loop, a handler, a wait, a method on its object, vectors, an error at its node, marks, a reload. Components' fields, and what is told of a watched graph, in its order. Each kind of node run, by a table of what it comes to; a plugin's rows and writers, and broken ones. Rings, thousands of nodes in a row, broken files, numbers of every size against C#, every problem at once, and three thousand graphs put together at random, those that compile loaded and run, what they wait for coming or not, and doing the same with marks as without. |
 | `UnitTests/EditorTest/GraphEditor/` | The editor without a window: frames read back as commands, and the pointer and keys acting on a graph. |
 | `Tools/Bench/` | The benchmark. |
 
