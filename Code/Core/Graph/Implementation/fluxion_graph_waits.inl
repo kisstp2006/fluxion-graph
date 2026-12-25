@@ -215,6 +215,18 @@ static double at_least_0(const uint8_t *at) {
     return seconds > 0 ? seconds : 0;
 }
 
+/* Whether what lies in these frames points into a chunk: a text may be at any
+ * place, and a number that only looks like one holds a chunk for nothing. */
+static bool points_into(const uint8_t *frames, uint32_t size, const text_chunk *c) {
+    const uintptr_t first = (uintptr_t)c->bytes;
+    for (uint32_t i = 0; i + sizeof(uintptr_t) <= size; i++) {
+        uintptr_t p;
+        memcpy(&p, frames + i, sizeof p);
+        if (p - first < c->capacity) return true;
+    }
+    return false;
+}
+
 /* A call waits at ip, a WAIT, a HEAR or an AWAIT: its frames, from base,
  * copied off the stack into a fiber, one let go of before if there is one. */
 static FX_NOINLINE fx_graph_outcome suspend(unit *u, fx_graph_instance *inst, const uint8_t *base, uint32_t fo, const uint32_t *ip, uint64_t number) {
@@ -268,9 +280,13 @@ static FX_NOINLINE fx_graph_outcome suspend(unit *u, fx_graph_instance *inst, co
         return FX_GRAPH_RAISED;
     }
     memcpy(w->frames, base, size);
-    for (uint32_t i = 0; i < st->held_count; i++) st->held[i]->holders++, w->texts[i] = st->held[i];
-    if (st->fill) st->fill->holders++, w->texts[st->held_count] = st->fill;
-    w->text_count = held;
+    /* The text it will still read, and no more: one that waits again and again
+     * would gather all it ever made. */
+    w->text_count = 0;
+    for (uint32_t i = 0; i < held; i++) {
+        text_chunk *c = i < st->held_count ? st->held[i] : st->fill;
+        if (points_into(w->frames, size, c)) c->holders++, w->texts[w->text_count++] = c;
+    }
     if (number) {
         w->number = number;
         later_of(rt, number)->call = w;

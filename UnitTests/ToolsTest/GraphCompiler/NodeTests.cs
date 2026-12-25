@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Fluxion.Graph;
 using Fluxion.Graph.Compiler;
+using Fluxion.Reflect;
 using Fluxion.Scripting;
 
 sealed unsafe partial class SoundTests
@@ -384,6 +385,38 @@ sealed unsafe partial class SoundTests
         }
         join.Set("pattern", "just {}so {");
         Check(DoneBy(g).Single() == "just {}so {", "no names");
+    }
+
+    /// <summary>A call that never ends, as one that writes a score each frame, holds the text it still needs and no more.</summary>
+    void TextOfAnEndlessCallTest()
+    {
+        const int Frames = 20_000, Most = 20 << 20;
+        var g = GraphOf(("score", "int", 0), ("shown", world.Text, ""), ("before", world.Text, ""));
+        var f = Hook(g, out var last);
+        f.Locals.Add(new() { Name = "kept", Type = world.Text });
+        var loop = Next(f, ref last, "flow.while").Set("condition", true);
+        var more = Node(f, "math.add").Set("b", 1);
+        f.Link(Node(f, "var.get", "score"), "value", more, "a");
+        var count = Node(f, "var.set", "score");
+        f.Link(loop, "body", count, "in");
+        f.Link(more, "value", count, "value");
+        last = count;
+        // The text of the frame before is read after the wait.
+        f.Link(Node(f, "local.get", "kept"), "value", Next(f, ref last, "var.set", "before"), "value");
+        var join = Node(f, "text.join").Set("pattern", "{score} points");
+        f.Link(Node(f, "var.get", "score"), "value", join, "score");
+        var keep = Next(f, ref last, "local.set", "kept");
+        f.Link(join, "value", keep, "value");
+        f.Link(keep, "value", Next(f, ref last, "var.set", "shown"), "value");
+        Next(f, ref last, "flow.next_frame");
+        using var on = world.Run(g);
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        long before = process.PrivateMemorySize64;
+        for (int i = 0; i < Frames; i++) world.Vm.Tick(0.01);
+        process.Refresh();
+        long grown = process.PrivateMemorySize64 - before;
+        Check(World.Get<ReflectStr>(on, "shown").ToString() == $"{Frames + 1} points" && World.Get<ReflectStr>(on, "before").ToString() == $"{Frames} points", "the texts of two frames");
+        Check(grown < Most, $"{grown >> 10} KB more after {Frames} frames");
     }
 
     static GraphFile GraphOf(params (string Name, string Type, JsonNode Default)[] variables) =>

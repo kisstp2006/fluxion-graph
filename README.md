@@ -260,7 +260,7 @@ the call, as an error at the node. In C it is `fx_graph_set_watch`,
 - **Text is kept where it is used.** A text constant points into the
   image. Text an engine function gives, a call is given or a variable is
   read as is copied onto the thread's text, which lasts until the next
-  outermost call, or as long as a call that waits on it. A variable's text,
+  outermost call, or as long as a call that waits has it in its values. A variable's text,
   a record field's too, is the instance's own, copied when it is set
   (`GraphInstance.Set`) and moved by a reload.
 - **Errors name the node.** A division by zero, a loop past its budget, an
