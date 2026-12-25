@@ -15,6 +15,8 @@ public sealed record TypeInfo(string Name, TypeKind Kind, int Size, int Alignmen
 {
     /// <summary>A record's plain fields, by offset; properties and bit fields are left out.</summary>
     public List<FieldInfo> Fields { get; init; } = [];
+    /// <summary>What an array, a list, an optional or a pointer is of.</summary>
+    public string Item { get; init; } = "";
     /// <summary>An enum's names and what each is.</summary>
     public List<(string Name, long Value)> Members { get; init; } = [];
 
@@ -84,7 +86,7 @@ public sealed class ApiDescription
         foreach (var e in GraphFile.Items(r, "types"))
         {
             var t = new TypeInfo(GraphFile.Str(e, "name"), Enum.Parse<TypeKind>(GraphFile.Str(e, "kind"), true), Number(e, "size"), Number(e, "alignment"),
-                                 Number(e, "bits"), e.TryGetProperty("signed", out var s) && s.ValueKind == JsonValueKind.True);
+                                 Number(e, "bits"), e.TryGetProperty("signed", out var s) && s.ValueKind == JsonValueKind.True) { Item = GraphFile.Str(e, "item") };
             foreach (var f in GraphFile.Items(e, "fields"))
                 if (f.TryGetProperty("offset", out var at) && !f.TryGetProperty("bit_size", out _))
                     t.Fields.Add(new(GraphFile.Str(f, "name"), GraphFile.Str(f, "type"), at.GetInt32()));
@@ -128,6 +130,8 @@ public sealed class ApiDescription
                 case (TypeKind.Float, 32, _): Float = t.Name; break;
                 case (TypeKind.Float, 64, _): Double = t.Name; break;
             }
+        // A handle's type is described only where something takes one.
+        if (Handle.Length > 0) Scalar(Handle, TypeKind.Int, 8, 64, false);
         Scalar(Bool, TypeKind.Bool, 1, 8, false);
         Scalar(Int, TypeKind.Int, 4, 32, true);
         Scalar(Long, TypeKind.Int, 8, 64, true);

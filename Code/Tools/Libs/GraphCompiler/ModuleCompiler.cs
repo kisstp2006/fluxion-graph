@@ -81,7 +81,8 @@ sealed class Module(Catalog catalog, bool trace)
 
     /// <summary>Whether a value of <paramref name="t"/> is or has text: a pointer, which no constant can hold, and which a
     /// variable owns.</summary>
-    public bool HoldsText(TypeInfo t) => t.Kind == TypeKind.String || t.Kind == TypeKind.Record && t.Fields.Any(field => HoldsText(Type(field.Type)));
+    public bool HoldsText(TypeInfo t) => t.Kind == TypeKind.String || t.Kind == TypeKind.Array && t.Item.Length > 0 && HoldsText(Type(t.Item)) ||
+                                         t.Kind == TypeKind.Record && t.Fields.Any(field => HoldsText(Type(field.Type)));
 
     /// <summary>"a,b:r", as the VM checks an import's or a function's against the engine.</summary>
     public static string Signature(IEnumerable<string> types, string result) => string.Join(",", types) + ":" + result;

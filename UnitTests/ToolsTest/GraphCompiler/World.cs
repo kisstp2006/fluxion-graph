@@ -45,7 +45,7 @@ sealed unsafe class World : IDisposable
     public readonly ScriptHost Host;
     public readonly GraphRuntime Vm;
     public readonly ApiDescription Api;
-    public readonly uint RunHook, AskHook, DirtyHook, HitEvent, NamedEvent;
+    public readonly uint RunHook, AskHook, DirtyHook, HitEvent, NamedEvent, PairEvent;
     public readonly ScriptEvents Events;
 
     static GraphRuntime? ticked;
@@ -72,6 +72,7 @@ sealed unsafe class World : IDisposable
         api.AddFunction(new("turn", &Turn, point, [point], ["point"]));
         HitEvent = api.AddEvent("hit", f32);
         NamedEvent = api.AddEvent("named", label);
+        PairEvent = api.AddEvent("pair", types.ArrayOf(text, 2));
         // Events are where the description takes the enums from.
         api.AddEvent("e1", types.Enum<Byte1>());
         api.AddEvent("e2", types.Enum<SByte1>());

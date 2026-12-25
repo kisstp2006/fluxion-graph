@@ -700,6 +700,38 @@ sealed unsafe partial class SoundTests(World world)
         world.Vm.Tick(1);
     }
 
+    /// <summary>What the graph is on, in an engine none of whose functions takes a handle.</summary>
+    void SelfWithoutAFunctionThatTakesItTest()
+    {
+        var g = Graph(("who", world.Api.Handle));
+        var f = Hook(g, out var last);
+        f.Link(Node(f, "self"), "value", Next(f, ref last, "var.set", "who"), "value");
+        var on = world.Run(g);
+        Check(World.Get<ulong>(on, "who") == 7, "itself");
+        on.Dispose();
+    }
+
+    /// <summary>Texts in a row are text too: a variable keeps its own.</summary>
+    void ArrayOfTextTest()
+    {
+        string pair = world.Api.Events["pair"].Payload;
+        var g = Graph(("kept", pair));
+        var f = Hook(g, out var last);
+        var wait = Next(f, ref last, "event.wait", "pair");
+        var set = Node(f, "var.set", "kept");
+        f.Link(wait, "came", set, "in");
+        f.Link(wait, "payload", set, "value");
+        var on = world.Run(g);
+        var letters = stackalloc byte[4] { (byte)'a', (byte)'b', (byte)'c', (byte)'d' };
+        var given = stackalloc ReflectStr[2] { new(letters, 1), new(letters + 1, 3) };
+        on.Hear(world.PairEvent, given);
+        new Span<byte>(letters, 4).Fill((byte)'x');
+        world.Vm.Tick(0);
+        var kept = (ReflectStr*)on.Variable("kept")!.Value.Address;
+        Check(kept[0].ToString() == "a" && kept[1].ToString() == "bcd", $"{kept[0]} {kept[1]}");
+        on.Dispose();
+    }
+
     /// <summary>Who calls from outside is told of the result once it is there.</summary>
     void ResultAfterAWaitTest()
     {
