@@ -31,6 +31,8 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
     /// <summary>The most words of code a function may come to. Nodes reached from both ways of many sequences or loops, one
     /// within the other, are made once for each way, which doubles with every one of them.</summary>
     const int MostCode = 1 << 19;
+    /// <summary>The most bytes of values a function may have at once: the VM takes no larger frame.</summary>
+    const int MostValues = 1 << 18;
     /// <summary>The most arguments the VM passes.</summary>
     const int MostParams = 32;
 
@@ -144,15 +146,17 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             }
             next();
         }
+        // The values go after the constants: their operands move by as much.
+        int shift = (constants.Count + 15) & ~15;
+        int frame = shift + (valueSize + 15 & ~15);
+        if (frame > MostValues) Tell(0, $"holds {frame} bytes of values, more than the {MostValues} a call may have. Put part of it in a function of its own");
         if (told.Problems.Count > problems) return null;
 
         foreach (var l in labels.Values)
             if (l.Pc < 0 && l.Patches.Count > 0) throw new InvalidOperationException("a jump to nowhere");
-        // The values go after the constants: their operands move by as much.
-        int shift = (constants.Count + 15) & ~15;
         foreach (int i in valueOperands) code[i] += (uint)shift;
         return new(f.Name, Module.Signature(ps.Select(p => p.Type), res), f.Kind == FunctionKind.Handler ? ImageFormat.FunctionHandler : 0, ev,
-                   [.. code], (uint)(shift + ((valueSize + 15) & ~15)), [.. constants],
+                   [.. code], (uint)frame, [.. constants],
                    [.. slots.Select(s => ((uint)(s.Slot.Offset + shift), (uint)s.Type.Size))], (uint)(result?.Size ?? 0));
     }
 

@@ -168,6 +168,17 @@ sealed unsafe partial class SoundTests(World world)
               $"code without bounds is refused: {Said(result)}, {watch.ElapsedMilliseconds} ms");
     }
 
+    /// <summary>More values than a call of the VM's may hold is a problem of the graph, not of who loads it.</summary>
+    void MoreValuesThanACallHoldsTest()
+    {
+        const int Rows = 40_000;   // Of 8 bytes each: past the 256 KiB of a call.
+        var g = Graph(("total", "double"));
+        var f = Hook(g, out var last);
+        for (int i = 0; i < Rows; i++) f.Link(Node(f, "var.get", "total"), "value", Next(f, ref last, "var.set", "total"), "value");
+        var result = GraphCompiler.Compile(g, world.Api);
+        Check(result.Image == null && result.Problems.Count == 1 && result.Problems[0].Message.Contains("function of its own"), "refused: " + Said(result));
+    }
+
     /// <summary>A wire from inside a loop back to where the loop begins is told as what it is; a way round by hand is none.</summary>
     void LoopWithinItselfTest()
     {
@@ -610,6 +621,14 @@ sealed unsafe partial class SoundTests(World world)
         var added = file.Functions[0].Add("self");
         Check(added.Id is not 0 and not uint.MaxValue, $"a new node has a number of its own: {added.Id}");
         Check(GraphFile.Parse(File.Replace("4294967295", "9")).Functions[0].Add("self").Id == 10, "though the file says a lower one is next");
+        // Whatever the highest is and the file says is next, though it is taken, or the last there is.
+        foreach (var (taken, next) in new (uint[], uint)[] { ([7, uint.MaxValue], 7), ([2, uint.MaxValue], 1), ([uint.MaxValue - 1], 1), ([5], uint.MaxValue), ([1, 2], 0) })
+        {
+            string nodes = string.Join(",", taken.Select(id => $$"""{"id":{{id}},"kind":"self"}"""));
+            var again = GraphFile.Parse($$"""{"fluxion_graph":2,"functions":[{"name":"run","nodes":[{{nodes}}],"links":[],"next_id":{{next}}}]}""").Functions[0];
+            for (int i = 0; i < 3; i++) again.Add("self");
+            Check(again.Nodes.Select(n => n.Id).Distinct().Count() == taken.Length + 3 && again.Nodes.All(n => n.Id != 0), $"numbers of their own: {string.Join(", ", again.Nodes.Select(n => n.Id))}");
+        }
 
         // And what a function takes is given its default where a call leaves it unset.
         var g = Graph(("by", "int"));

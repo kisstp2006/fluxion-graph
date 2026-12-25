@@ -153,17 +153,30 @@ public sealed class Function
     public List<Node> Nodes = [];
     public List<Link> Links = [];
     public List<Comment> Comments = [];
-    /// <summary>The id the next node is given: one is never given twice.</summary>
+    /// <summary>The id the next node is given, if no node has it: see <see cref="NewId"/>.</summary>
     public uint NextId = 1;
     /// <summary>What the file says that this version does not know, by name: written back as it was.</summary>
     public Dictionary<string, JsonNode?>? Others;
 
-    public Node? Node(uint id) => Nodes.Find(n => n.Id == id);
+    public Node? Node(uint id)
+    {
+        foreach (var n in Nodes)
+            if (n.Id == id) return n;
+        return null;
+    }
 
-    /// <summary>A node of kind, given the next id.</summary>
+    /// <summary>A number for a new node, one that no node has.</summary>
+    public uint NewId()
+    {
+        uint id = NextId == 0 || Node(NextId) != null ? Unused() : NextId;
+        NextId = unchecked(id + 1);   // Past the last there is comes nought, which none may have.
+        return id;
+    }
+
+    /// <summary>A node of kind, given a new id.</summary>
     public Node Add(string kind, float x = 0, float y = 0)
     {
-        var n = new Node { Id = NextId++, Kind = kind, At = (x, y) };
+        var n = new Node { Id = NewId(), Kind = kind, At = (x, y) };
         Nodes.Add(n);
         return n;
     }

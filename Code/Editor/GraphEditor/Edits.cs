@@ -70,7 +70,7 @@ public static class Edits
         var ids = new Dictionary<uint, uint>();
         foreach (var n in clip.Nodes.Where(n => n.Kind != "entry"))
         {
-            ids[n.Id] = n.Id = f.NextId++;
+            ids[n.Id] = n.Id = f.NewId();
             n.At = (n.At.X - lo.X + at.X, n.At.Y - lo.Y + at.Y);
             f.Nodes.Add(n);
         }
