@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* The VM timed: Flux's fib and loop as graphs would compile them, hooks on
  * one instance and on many, engine calls and calls of a graph's own from a
- * loop, an event to many handlers, waits resumed, and an image loaded.
+ * loop, a component's fields, the same function with and without marks, an
+ * event to many handlers, waits resumed, and an image loaded.
  *
  *   zig build bench                  timings, printed
  *   zig build bench -- --only hook   only the cases whose name has "hook"
@@ -94,12 +95,61 @@ static uint32_t update_hook, hit_event;
 static fx_graph_instance *instances[BATCH];
 static fx_graph_clock *sleeping;
 static fx_scripting_entry fib_entry, loop_entry, calls_entry, own_entry, waiter_entry, sleeper_entry, nothing_entry;
+static fx_scripting_entry turn_entry, field_get_entry, field_set_entry, property_entry, plain_entry, marked_entry;
+static float lamp_energy;
 static void *image;
 static size_t image_len;
 
 static void add(void *context, void *const *args, void *result) {
     (void)context;
     *(float *)result = *(float *)args[0] + *(float *)args[1];
+}
+
+static void *get_lamp(void *context, uint64_t thing) {
+    (void)context, (void)thing;
+    return &lamp_energy;
+}
+
+static void get_energy(void *context, const void *lamp, void *out) {
+    (void)context;
+    *(float *)out = *(const float *)lamp;
+}
+
+/* A loop of 1024 turns with one instruction more in each. */
+static void turns(gasm *a, const char *name, const uint32_t *more, size_t count) {
+    struct { int32_t zero, one, n; } k = {0, 1, BATCH};
+    gasm_function(a, name, ":float", 48, &k, 12, NULL, 0, 4);
+    E(a, OP(MOV4), 16, 0);
+    E(a, OP(MOV4), 20, 0);
+    uint32_t top = gasm_here(a);
+    if (count) gasm_emit(a, more, count);
+    E(a, OP(ADD_I32), 16, 16, 4);
+    E(a, OP(LT_I32), 24, 16, 8);
+    E(a, OP(JT), 24, top);
+    E(a, OP(RET), 20);
+    gasm_end(a);
+}
+
+/* total += by, with the marks the compiler gives such a function or without. */
+static void add_to_total(gasm *a, const char *name, uint32_t total, bool marked) {
+    gasm_function(a, name, "float:", 32, NULL, 0, (fx_graph_slot[]){{16, 4}}, 1, 0);
+    uint32_t by = gasm_socket(a, "by", "float", 16), was = gasm_socket(a, "value", "float", 20), sum = gasm_socket(a, "value", "float", 24);
+    if (marked) {
+        E(a, OP(MARK), FX_GRAPH_MARK_RAN, 1, 0, 0);
+        E(a, OP(MARK), FX_GRAPH_MARK_SEEN, 1, by, 1);
+        E(a, OP(MARK), FX_GRAPH_MARK_TOOK, 0, 0, 0);
+    }
+    E(a, OP(IN), 20, total, 4);
+    if (marked) E(a, OP(MARK), FX_GRAPH_MARK_SEEN, 2, was, 1);
+    E(a, OP(ADD_F32), 24, 20, 16);
+    if (marked) {
+        E(a, OP(MARK), FX_GRAPH_MARK_SEEN, 3, sum, 1);
+        E(a, OP(MARK), FX_GRAPH_MARK_RAN, 4, sum, 1);
+    }
+    E(a, OP(OUT), total, 24, 4);
+    if (marked) E(a, OP(MARK), FX_GRAPH_MARK_SEEN, 4, sum, 1);
+    E(a, OP(RET), NONE);
+    gasm_end(a);
 }
 
 static void make_graph(void) {
@@ -109,6 +159,15 @@ static void make_graph(void) {
     uint32_t total = gasm_variable(a, "total", "float", 4, &zero);
     uint32_t math_add = gasm_import(a, FX_GRAPH_IMPORT_FUNCTION, "math.add", "float,float:float");
     uint32_t hit = gasm_import(a, FX_GRAPH_IMPORT_EVENT, "hit", "float");
+
+    uint32_t energy = gasm_import(a, FX_GRAPH_IMPORT_FIELD, "Lamp", "energy:float");
+    uint32_t property = gasm_import(a, FX_GRAPH_IMPORT_FIELD, "Lamp", "property:float");
+    turns(a, "turn", NULL, 0);
+    turns(a, "field_get", (uint32_t[]){OP(GETF), energy, NONE, 20}, 4);
+    turns(a, "field_set", (uint32_t[]){OP(SETF), energy, NONE, 20}, 4);
+    turns(a, "property", (uint32_t[]){OP(GETF), property, NONE, 20}, 4);
+    add_to_total(a, "plain", total, false);
+    add_to_total(a, "marked", total, true);
 
     /* update(dt): total += dt */
     gasm_function(a, "update", "float:", 32, NULL, 0, (fx_graph_slot[]){{16, 4}}, 1, 0);
@@ -219,6 +278,12 @@ static void make_engine(void) {
     const fx_reflect_type *two[] = {f32, f32};
     fx_scripting_function_desc add_desc = {.name = "math.add", .params = two, .param_count = 2, .result = f32, .invoke = add};
     TRY(fx_scripting_api_add_function(api, &add_desc, NULL));
+    fx_reflect_field_desc fields[] = {{.name = "energy", .type = f32}, {.name = "property", .type = f32, .get = get_energy}};
+    fx_reflect_record_desc lamp_desc = {.name = "Lamp", .size = 4, .alignment = 4, .fields = fields, .field_count = 2};
+    const fx_reflect_type *lamp;
+    TRY(fx_reflect_registry_define_record(types, &lamp_desc, &lamp));
+    const fx_scripting_component_ops ops = {.get = get_lamp};
+    TRY(fx_scripting_api_add_component(api, &(fx_scripting_component_desc){.name = "Lamp", .type = lamp, .ops = &ops}, NULL));
     TRY(fx_scripting_api_add_event(api, &(fx_scripting_event_desc){.name = "hit", .payload = f32}, &hit_event));
     TRY(fx_scripting_api_add_hook(api, &(fx_scripting_hook_desc){.name = "update", .params = two, .param_count = 1}, &update_hook));
     TRY(fx_scripting_events_create(api, &events));
@@ -226,7 +291,7 @@ static void make_engine(void) {
     TRY(fx_graph_runtime_create(host, NULL, &rt));
     make_graph();
     TRY(fx_scripting_host_load(host, S("res://bench.fxgb"), image, image_len, &module));
-    for (int i = 0; i < BATCH; i++) TRY(fx_graph_instance_create(rt, module, (uint64_t)i, NULL, &instances[i]));
+    for (int i = 0; i < BATCH; i++) TRY(fx_graph_instance_create(rt, module, (uint64_t)i + 1, NULL, &instances[i]));
     TRY(fx_scripting_host_entry(host, module, S("fib"), &fib_entry));
     TRY(fx_scripting_host_entry(host, module, S("loop"), &loop_entry));
     TRY(fx_scripting_host_entry(host, module, S("calls"), &calls_entry));
@@ -234,6 +299,12 @@ static void make_engine(void) {
     TRY(fx_scripting_host_entry(host, module, S("waiter"), &waiter_entry));
     TRY(fx_scripting_host_entry(host, module, S("sleeper"), &sleeper_entry));
     TRY(fx_scripting_host_entry(host, module, S("nothing"), &nothing_entry));
+    TRY(fx_scripting_host_entry(host, module, S("turn"), &turn_entry));
+    TRY(fx_scripting_host_entry(host, module, S("field_get"), &field_get_entry));
+    TRY(fx_scripting_host_entry(host, module, S("field_set"), &field_set_entry));
+    TRY(fx_scripting_host_entry(host, module, S("property"), &property_entry));
+    TRY(fx_scripting_host_entry(host, module, S("plain"), &plain_entry));
+    TRY(fx_scripting_host_entry(host, module, S("marked"), &marked_entry));
 }
 
 /* ------------------------------------------------------------------ the cases */
@@ -257,6 +328,22 @@ static void entry_loop(void *context) {
     const fx_scripting_entry *e = context;
     float r;
     e->call(e->context, instances[0], NULL, &r);
+    if (fx_scripting_raised()) exit(6);
+}
+
+static void entry_add(void *context) {
+    const fx_scripting_entry *e = context;
+    float by = 0.016f;
+    void *args[] = {&by};
+    for (int i = 0; i < BATCH; i++) e->call(e->context, instances[0], args, NULL);
+}
+
+static uint32_t told;
+static void watch(void *context, const fx_graph_mark *mark) {
+    (void)context;
+    fx_reflect_str pin;
+    fx_reflect_value value;
+    for (uint32_t i = 0; fx_graph_mark_value(mark, i, &pin, &value); i++) told += *(uint32_t *)value.ptr & 1;
 }
 
 static void entry_empty(void *context) {
@@ -325,6 +412,18 @@ int main(int argc, char **argv) {
     run("loop-50m", 50000000, loop50m, NULL);
     run("engine-call-in-loop-x1024", BATCH, entry_loop, &calls_entry);
     run("own-call-in-loop-x1024", BATCH, entry_loop, &own_entry);
+    run("turn-in-loop-x1024", BATCH, entry_loop, &turn_entry);
+    run("field-get-in-loop-x1024", BATCH, entry_loop, &field_get_entry);
+    run("field-set-in-loop-x1024", BATCH, entry_loop, &field_set_entry);
+    run("property-get-in-loop-x1024", BATCH, entry_loop, &property_entry);
+    run("add-without-marks-x1024", BATCH, entry_add, &plain_entry);
+    run("add-with-7-marks-x1024", BATCH, entry_add, &marked_entry);
+    fx_graph_set_watch(rt, watch, NULL);
+    run("add-with-7-marks-others-x1024", BATCH, entry_add, &marked_entry);
+    fx_graph_instance_set_watched(instances[0], true);
+    run("add-with-7-marks-watched-x1024", BATCH, entry_add, &marked_entry);
+    fx_graph_instance_set_watched(instances[0], false);
+    fx_graph_set_watch(rt, NULL, NULL);
     run("entry-empty-x1024", BATCH, entry_empty, NULL);
     run("hook-one-instance-x1024", BATCH, hook_one, NULL);
     run("hook-all-1024-instances", BATCH, hook_all, NULL);

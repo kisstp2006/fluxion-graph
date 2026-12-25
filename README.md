@@ -237,6 +237,14 @@ host is asked for each whether it may run it took 0.15 ms at best and 0.8 to
 its resume in the table were timed before a wait belonged to its instance and
 a clock; in turns, that made it 1.3 to 1.6 times as long.
 
+Timed while other programs kept the computer busy, when an engine function
+called in a loop took 19 to 23 ns, turn and all: a component's field read took 22
+to 30 ns, set 21 to 27 ns, and a property read 28 to 44 ns. A function of three
+instructions took 47 to 48 ns without marks, and 44 to 55 ns with the seven the
+compiler gives it, whether nobody watches or another instance is watched: no
+more than the noise. Watched itself, it took 365 to 445 ns, near 50 ns for each
+mark told and its value read.
+
 Each instruction ends in a jump of its own to the next one's code, so the
 processor predicts each from the one before it. Clang shares one jump among
 all instructions unless it is told to copy jumps with more than 16 targets;
