@@ -94,7 +94,6 @@ pub fn build(b: *std.Build) void {
     b.step("test-c3", "Run the C3 module's tests").dependOn(&c3.step);
 }
 
-/// A C library a dependency builds for its `native` step.
 /// `dotnet run` of a test project, given the native libraries and the C#
 /// projects of scripting and reflection as pinned.
 fn dotnetRun(b: *std.Build, dotnet: []const u8, project: []const u8, lib: *std.Build.Step.Compile, scripting: *std.Build.Dependency, reflect: *std.Build.Dependency) *std.Build.Step.Run {
@@ -109,6 +108,7 @@ fn dotnetRun(b: *std.Build, dotnet: []const u8, project: []const u8, lib: *std.B
     return run;
 }
 
+/// A C library a dependency builds for its `native` step.
 fn nativeOf(dep: *std.Build.Dependency, name: []const u8) *std.Build.Step.Compile {
     const native = dep.builder.top_level_steps.get("native") orelse @panic("no native step");
     for (native.step.dependencies.items) |step| {
