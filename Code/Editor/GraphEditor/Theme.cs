@@ -30,7 +30,7 @@ public sealed class Theme
     public Dictionary<string, Color> Headers = new()
     {
         ["Event"] = Rgba(178, 58, 58), ["Flow"] = Rgba(78, 84, 96), ["Variable"] = Rgba(199, 125, 46), ["Value"] = Rgba(47, 143, 131),
-        ["Math"] = Rgba(84, 140, 60), ["Logic"] = Rgba(138, 90, 181), ["Call"] = Rgba(59, 111, 182), ["Other"] = Rgba(85, 85, 85),
+        ["Math"] = Rgba(84, 140, 60), ["Logic"] = Rgba(138, 90, 181), ["Call"] = Rgba(59, 111, 182), ["Component"] = Rgba(38, 128, 158), ["Other"] = Rgba(85, 85, 85),
     };
 
     /// <summary>Pins and links by their type's kind; a record or handle not here gets a colour of its own from its name.</summary>

@@ -86,10 +86,11 @@ public static class Layout
         (p.Exec && p.Name is "in" or "then") || (s.Operator && p.Name is "a" or "b" or "value") || (s.Reroute) ? "" : p.Name;
 
     /// <summary>What an input no link feeds is given, short: its value, the default the API describes, or its type's
-    /// zero; null for a run or a type with none.</summary>
+    /// zero; the thing the graph is on where that is meant; null for a run or a type with none.</summary>
     public static string? ValueText(Catalog cat, Node n, Pin p)
     {
         if (p.Exec || p.Output) return null;
+        if (Catalog.IsSelfUnlessWired(n, p.Name)) return "self";
         var v = n.Values.GetValueOrDefault(p.Name) ?? cat.DescribedDefault(n, p.Name) ?? Catalog.DefaultValue(cat.Api.Type(p.Type));
         if (v == null) return null;
         string text = v is JsonArray a ? "(" + string.Join(", ", a.Select(x => x?.ToJsonString() ?? "0")) + ")" : v.ToJsonString();
