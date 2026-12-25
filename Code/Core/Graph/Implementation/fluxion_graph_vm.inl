@@ -26,7 +26,6 @@ LOADER(double, f64)
 LOADER(uint8_t, bl)
 #undef LOADER
 
-
 static FX_ALWAYS_INLINE int32_t to_i32(double x) {
     return x != x ? 0 : x <= -2147483648.0 ? INT32_MIN : x >= 2147483647.0 ? INT32_MAX : (int32_t)x;
 }
@@ -40,6 +39,8 @@ static FX_ALWAYS_INLINE int64_t to_i64(double x) {
 #else
 # define THREADED 0
 #endif
+
+#include "fluxion_graph_values.inl"
 
 static fx_graph_outcome execute(vm_stack *st, unit *u, fx_graph_instance *inst, uint8_t *base, uint32_t fo, uint32_t pc, void *result) {
     fx_graph_runtime *rt = u->rt;
@@ -313,6 +314,16 @@ dispatch:
         ip += *ip == FX_GRAPH_OP_HASC ? 4 : 3;
         NEXT();
     }
+
+#define RARE(name, words)                                          \
+    CASE(name) {                                                    \
+        CALLING_OUT();                                              \
+        if (FX_UNLIKELY(!work_out(st, u, inst, base, fo, ip))) goto raised; \
+        ip += (words);                                              \
+        NEXT();                                                     \
+    }
+    RARE(NOW, 2) RARE(RAND, 2) RARE(THERE, 3) RARE(EQ_TEXT, 4) RARE(TEXT_OF, 4) RARE(JOIN, 3 + ip[2]) RARE(CALC_F32, 5) RARE(CALC_F64, 5)
+#undef RARE
 
 #if !THREADED
     }

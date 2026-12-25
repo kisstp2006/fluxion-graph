@@ -17,6 +17,9 @@ static bool fits(uint32_t offset, uint64_t size, uint32_t align, uint32_t frame)
     return size <= frame && offset <= frame - size && (align <= 1 || offset % align == 0);
 }
 
+/* The most digits behind the point TEXT_OF writes. */
+#define MOST_DIGITS 15u
+
 static uint32_t type_size(const fx_reflect_type *t) { return t ? (uint32_t)fx_reflect_type_size(t) : 0; }
 static uint32_t type_align(const fx_reflect_type *t) { return t ? (uint32_t)fx_reflect_type_alignment(t) : 1; }
 
@@ -59,6 +62,9 @@ static bool check_code(checker *c) {
             if (op == FX_GRAPH_OP_CALL || op == FX_GRAPH_OP_CALLG || op == FX_GRAPH_OP_AWAIT) {
                 if (pc + 3 >= n || code[pc + 3] > MAX_ARGS) { ok = fail(c, "a call of more than 32 arguments, or cut short"); break; }
                 len += code[pc + 3];
+            } else if (op == FX_GRAPH_OP_JOIN) {
+                if (pc + 2 >= n || code[pc + 2] > MAX_ARGS) { ok = fail(c, "more than 32 texts joined, or cut short"); break; }
+                len += code[pc + 2];
             }
             if (pc + len > n) { ok = fail(c, "an instruction cut short by the function's end"); break; }
             starts[pc] = 1;
@@ -158,6 +164,24 @@ static bool check_code(checker *c) {
             case FX_GRAPH_OP_TEXT:
                 ok = fits(a[0], sizeof(fx_reflect_str), _Alignof(fx_reflect_str), fs) && (uint64_t)a[1] + a[2] <= c->u->h->strings.count;
                 break;
+            case FX_GRAPH_OP_TEXT_OF:
+                ok = fits(a[0], sizeof(fx_reflect_str), _Alignof(fx_reflect_str), fs) && a[1] < h->sockets.count &&
+                     fits(u->sockets[a[1]].offset, type_size(u->socket_types[a[1]]), 1, fs) && (a[2] == FX_GRAPH_NONE || a[2] <= MOST_DIGITS);
+                break;
+            case FX_GRAPH_OP_JOIN:
+                ok = fits(a[0], sizeof(fx_reflect_str), _Alignof(fx_reflect_str), fs);
+                for (uint32_t k = 0; ok && k < a[1]; k++) ok = fits(a[2 + k], sizeof(fx_reflect_str), _Alignof(fx_reflect_str), fs);
+                break;
+            case FX_GRAPH_OP_EQ_TEXT:
+                ok = fits(a[0], 1, 1, fs) && fits(a[1], sizeof(fx_reflect_str), _Alignof(fx_reflect_str), fs) &&
+                     fits(a[2], sizeof(fx_reflect_str), _Alignof(fx_reflect_str), fs);
+                break;
+            case FX_GRAPH_OP_CALC_F32: case FX_GRAPH_OP_CALC_F64:
+                s = op == FX_GRAPH_OP_CALC_F32 ? 4 : 8;
+                ok = fits(a[0], s, s, fs) && fits(a[1], s, s, fs) && fits(a[2], s, s, fs) && a[3] < FX_GRAPH_CALC_COUNT;
+                break;
+            case FX_GRAPH_OP_NOW: case FX_GRAPH_OP_RAND: ok = fits(a[0], 8, 8, fs); break;
+            case FX_GRAPH_OP_THERE: ok = fits(a[0], 1, 1, fs) && (a[1] == FX_GRAPH_NONE || fits(a[1], 8, 8, fs)); break;
             default:
                 if (!scalar_shape(op, &d, &s)) { ok = false; break; }
                 ok = fits(a[0], d, d, fs);

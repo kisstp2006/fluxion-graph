@@ -2,7 +2,8 @@
 /*
  * The runtime: images loaded and checked, instances and their event
  * handlers. The interpreter is in fluxion_graph_vm.inl, what it does with
- * components in fluxion_graph_components.inl, what it tells who watches in
+ * components in fluxion_graph_components.inl, sines, text and chance in
+ * fluxion_graph_values.inl, what it tells who watches in
  * fluxion_graph_watch.inl, the calls that wait in fluxion_graph_waits.inl.
  */
 #include "fluxion_graph.h"
@@ -11,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 uint32_t fx_graph_abi_version(void) { return FX_GRAPH_ABI_VERSION; }
 
@@ -219,6 +221,8 @@ struct fx_graph_clock {
     waiting *line;
     uint32_t count, capacity, gaps;
     uint32_t frame;
+    /* All that it counted. */
+    double seconds;
     /* A frame begun and not ticked yet. */
     bool frame_begun;
     bool ticking, gone;
@@ -241,6 +245,10 @@ struct fx_graph_runtime {
     uint64_t budget;
     fx_graph_watch_fn watch;
     void *watch_context;
+    fx_graph_there_fn there;
+    void *there_context;
+    /* What its next number by chance comes from. */
+    uint64_t chance;
     fx_graph_instance *instances;
     /* Those destroyed while a graph ran. */
     fx_graph_instance *gone;
@@ -1115,6 +1123,7 @@ fx_scripting_status fx_graph_runtime_create(fx_scripting_host *host, const fx_gr
     if (!rt) return FX_SCRIPTING_OUT_OF_MEMORY;
     rt->host = host;
     rt->clock.rt = rt;
+    rt->chance = (uint64_t)time(NULL) * 1000003u ^ (uint64_t)clock() ^ (uint64_t)(uintptr_t)rt << 16;
     rt->events = fx_scripting_host_events(host);
     rt->budget = o.budget;
     rt->watch = o.watch;
@@ -1165,6 +1174,13 @@ void fx_graph_set_watch(fx_graph_runtime *rt, fx_graph_watch_fn watch, void *con
 }
 
 void fx_graph_set_budget(fx_graph_runtime *rt, uint32_t budget) { rt->budget = budget; }
+
+void fx_graph_set_seed(fx_graph_runtime *rt, uint64_t seed) { rt->chance = seed; }
+
+void fx_graph_set_there(fx_graph_runtime *rt, fx_graph_there_fn there, void *context) {
+    rt->there = there;
+    rt->there_context = context;
+}
 
 static unit *unit_of(const fx_graph_runtime *rt, fx_scripting_module module) {
     fx_scripting_module_info info;

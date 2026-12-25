@@ -383,6 +383,7 @@ size_t fx_graph_tick(fx_graph_runtime *rt, fx_graph_clock *clock, double seconds
     clock->frame_begun = false;
     if (!(seconds > 0)) seconds = 0;
     clock->ticking = true;
+    clock->seconds += seconds;
     size_t resumed = 0;
     /* What begins to wait meanwhile stands behind count, and may move the line. */
     for (uint32_t i = 0; i < count; i++) {

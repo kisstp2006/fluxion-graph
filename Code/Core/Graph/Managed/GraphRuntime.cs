@@ -51,6 +51,8 @@ static unsafe partial class Native
     [LibraryImport(Lib)] internal static partial byte fx_graph_mark_place(NativeMark* mark, uint up, GraphPlace* place);
     [LibraryImport(Lib)] internal static partial void fx_graph_instance_set_watched(void* instance, byte watched);
     [LibraryImport(Lib)] internal static partial void fx_graph_set_budget(void* runtime, uint budget);
+    [LibraryImport(Lib)] internal static partial void fx_graph_set_seed(void* runtime, ulong seed);
+    [LibraryImport(Lib)] internal static partial void fx_graph_set_there(void* runtime, delegate* unmanaged[Cdecl]<void*, ulong, byte> there, void* context);
     [LibraryImport(Lib)] internal static partial nuint fx_graph_tick(void* runtime, void* clock, double seconds,
         delegate* unmanaged[Cdecl]<void*, void*, void*, byte> may_run, void* context);
     [LibraryImport(Lib)] internal static partial void fx_graph_begin_frame(void* runtime, void* clock);
@@ -142,6 +144,20 @@ public sealed unsafe class GraphRuntime : IDisposable
 
     public uint Id => Native.fx_graph_runtime_id(handle);
     public uint Budget { set => Native.fx_graph_set_budget(handle, value); }
+    /// <summary>What chance gives the graphs from here on: the same after the same seed. A runtime begins with another one
+    /// each time.</summary>
+    public ulong Seed { set => Native.fx_graph_set_seed(handle, value); }
+    /// <summary>Whether a thing, by its handle, still is: what the node "Is there" asks. Null: every thing is.</summary>
+    public Func<ulong, bool>? IsThere
+    {
+        get => isThere;
+        set
+        {
+            isThere = value;
+            Native.fx_graph_set_there(handle, value == null ? null : &OnThere, (void*)GCHandle.ToIntPtr(self));
+        }
+    }
+    Func<ulong, bool>? isThere;
     /// <summary>Time passes for <see cref="Clock"/>: the calls that waited it out go on. How many did.</summary>
     public int Tick(double seconds) => Clock.Tick(seconds);
     /// <summary>How many calls are waiting, by any clock.</summary>
@@ -207,6 +223,17 @@ public sealed unsafe class GraphRuntime : IDisposable
     /// <summary>An opcode's name and fixed operand count, as the C core has them.</summary>
     public static (string? Name, int Operands) OpInfo(Op op) =>
         (Marshal.PtrToStringUTF8((nint)Native.fx_graph_op_name((uint)op)), (int)Native.fx_graph_op_operands((uint)op));
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static byte OnThere(void* context, ulong thing)
+    {
+        try { return (GCHandle.FromIntPtr((nint)context).Target as GraphRuntime)?.isThere?.Invoke(thing) ?? true ? (byte)1 : (byte)0; }
+        catch (Exception e)
+        {
+            FluxionScripting.Raise((int)GraphError.Failed, e.Message);
+            return 0;
+        }
+    }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static void OnMark(void* context, Native.NativeMark* mark)

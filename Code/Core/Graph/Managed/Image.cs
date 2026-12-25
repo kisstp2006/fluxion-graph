@@ -18,8 +18,13 @@ public enum Op : uint
     VAdd, VSub, VMul, VDiv, VScale, VDot, VNeg, VLen,
     Text, InText, OutText, Await, Hear,
     GetF, SetF, HasC, AddC, DropC,
+    Now, Rand, There, EqText, TextOf, Join, CalcF32, CalcF64,
     Count,
 }
+
+/// <summary>What <see cref="Op.CalcF32"/> and <see cref="Op.CalcF64"/> work out, in fluxion_graph.h's order. Angles are in
+/// radians.</summary>
+public enum Calc : uint { Sin, Cos, Tan, Asin, Acos, Atan, Atan2, Exp, Log, Pow, Mod, Round }
 
 public enum ImportKind : uint { Function, Event, Field, Component }
 
@@ -46,6 +51,8 @@ public static class ImageFormat
     public const uint None = uint.MaxValue;
     public const uint FunctionHandler = 1;
     public const uint VariableExported = 1;
+    /// <summary>In a variable's flags: the compiler's own, for what a node keeps between calls, and nobody's to show.</summary>
+    public const uint VariableHidden = 2;
 }
 
 [StructLayout(LayoutKind.Sequential)] public struct ImageName { public uint Offset, Length; }

@@ -48,7 +48,7 @@ extern "C" {
 #endif
 
 /* Changes whenever a declaration below does. */
-#define FX_GRAPH_ABI_VERSION 4
+#define FX_GRAPH_ABI_VERSION 5
 FX_GRAPH_API uint32_t fx_graph_abi_version(void);
 
 /* ------------------------------------------------------------------ the image */
@@ -145,6 +145,9 @@ typedef struct fx_graph_slot {
 } fx_graph_slot;
 
 #define FX_GRAPH_VARIABLE_EXPORTED 1u
+/* The compiler's own, for what a node keeps between calls: not one of the
+ * graph's to show. */
+#define FX_GRAPH_VARIABLE_HIDDEN 2u
 
 /* A variable's text - a STRING held as fx_reflect_str, as the API's text
  * is, the variable's type or anywhere in it - is the instance's own: its
@@ -222,6 +225,19 @@ typedef struct fx_graph_socket {
  *                                 for the calls running
  *   OUT_TEXT N variable, F src    and set: each text copied as the
  *                                 instance's own, the one before freed
+ *   TEXT_OF F dst, N socket, N digits|NONE
+ *                                 the value where a socket of the image says,
+ *                                 as text: an enum by its name, a record as
+ *                                 "(1, 2)", floats with as many digits behind
+ *                                 the point, at most 15, or as few as say them
+ *   JOIN F dst, N count, F text... count texts, at most 32, one after another
+ *   EQ_TEXT F dst (B), F a, F b   whether two texts are the same, byte by byte
+ *   CALC_T F dst, F a, F b, N which
+ *                                 for F32 and F64: an fx_graph_calc of a, or
+ *                                 of a and b
+ *   NOW F dst (F64)               the seconds the instance's clock has counted
+ *   RAND F dst (F64)              by chance, from 0 up to but never 1
+ *   THERE F dst (B), F thing|NONE whether a thing still is: see fx_graph_set_there
  *
  * A field that is a property is read and set by its calls: how a host is told
  * that a component changed. Its setter copies what text it is given. Text of
@@ -253,7 +269,8 @@ typedef struct fx_graph_socket {
     X(F32_I32, 2) X(F32_I64, 2) X(F32_F64, 2) X(F64_I32, 2) X(F64_I64, 2) X(F64_F32, 2) X(B_I32, 2) X(I32_B, 2) \
     X(VADD, 4) X(VSUB, 4) X(VMUL, 4) X(VDIV, 4) X(VSCALE, 4) X(VDOT, 4) X(VNEG, 3) X(VLEN, 3) \
     X(TEXT, 3) X(IN_TEXT, 2) X(OUT_TEXT, 2) X(AWAIT, 3) X(HEAR, 4) \
-    X(GETF, 3) X(SETF, 3) X(HASC, 3) X(ADDC, 2) X(DROPC, 2)
+    X(GETF, 3) X(SETF, 3) X(HASC, 3) X(ADDC, 2) X(DROPC, 2) \
+    X(NOW, 1) X(RAND, 1) X(THERE, 2) X(EQ_TEXT, 3) X(TEXT_OF, 3) X(JOIN, 2) X(CALC_F32, 4) X(CALC_F64, 4)
 
 typedef enum fx_graph_op {
 #define FX_GRAPH_OP_ENUM(name, operands) FX_GRAPH_OP_##name,
@@ -261,6 +278,14 @@ typedef enum fx_graph_op {
 #undef FX_GRAPH_OP_ENUM
     FX_GRAPH_OP_COUNT
 } fx_graph_op;
+
+/* What CALC_F32 and CALC_F64 work out: angles in radians; of a number past 1,
+ * ASIN and ACOS give what 1 does; a half is rounded away from 0. */
+typedef enum fx_graph_calc {
+    FX_GRAPH_CALC_SIN, FX_GRAPH_CALC_COS, FX_GRAPH_CALC_TAN, FX_GRAPH_CALC_ASIN, FX_GRAPH_CALC_ACOS, FX_GRAPH_CALC_ATAN,
+    FX_GRAPH_CALC_ATAN2, FX_GRAPH_CALC_EXP, FX_GRAPH_CALC_LOG, FX_GRAPH_CALC_POW, FX_GRAPH_CALC_MOD, FX_GRAPH_CALC_ROUND,
+    FX_GRAPH_CALC_COUNT
+} fx_graph_calc;
 
 /* An opcode's name ("ADD_F32") and how many operand words follow it
  * before a call's arguments; NULL and 0 past the last. */
@@ -315,6 +340,13 @@ FX_GRAPH_API void fx_graph_runtime_destroy(fx_graph_runtime *runtime);
 FX_GRAPH_API uint32_t fx_graph_runtime_id(const fx_graph_runtime *runtime);
 FX_GRAPH_API void fx_graph_set_watch(fx_graph_runtime *runtime, fx_graph_watch_fn watch, void *context);
 FX_GRAPH_API void fx_graph_set_budget(fx_graph_runtime *runtime, uint32_t budget);
+/* What RAND gives from here on: the same after the same seed. A runtime begins
+ * with another one each time. */
+FX_GRAPH_API void fx_graph_set_seed(fx_graph_runtime *runtime, uint64_t seed);
+/* Whether a thing, never 0, still is: what THERE asks. Without one, every
+ * thing is. */
+typedef bool (*fx_graph_there_fn)(void *context, uint64_t thing);
+FX_GRAPH_API void fx_graph_set_there(fx_graph_runtime *runtime, fx_graph_there_fn there, void *context);
 
 /* A graph on an object: its variables at their initial values, and its
  * event handlers subscribed. self is what SELF gives it: an entity's

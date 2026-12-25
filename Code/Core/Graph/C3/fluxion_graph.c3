@@ -22,7 +22,7 @@
 module fluxion::core::graph;
 import fluxion::core::scripting, fluxion::foundation::reflect;
 
-const uint ABI_VERSION = 4;
+const uint ABI_VERSION = 5;
 const uint MAGIC = 0x42475846;
 const uint FORMAT = 2;
 const uint NONE = 0xFFFF_FFFF;
@@ -62,6 +62,7 @@ typedef Clock = void*;
 alias WatchFn = fn void(void* context, Mark* mark);
 alias MayRunFn = fn bool(void* context, Instance instance, void* tag);
 alias EndedFn = fn void(void* context, CInt how, void* result);
+alias ThereFn = fn bool(void* context, ulong thing);
 
 struct Name
 {
@@ -126,6 +127,8 @@ extern fn void fx_graph_instance_set_watched(Instance instance, bool watched);
 extern fn bool fx_graph_mark_value(Mark* mark, uint index, Str* pin, Value* out);
 extern fn bool fx_graph_mark_place(Mark* mark, uint up, Place* out);
 extern fn void fx_graph_set_budget(Runtime runtime, uint budget);
+extern fn void fx_graph_set_seed(Runtime runtime, ulong seed);
+extern fn void fx_graph_set_there(Runtime runtime, ThereFn there, void* context);
 extern fn CInt fx_graph_clock_create(Runtime runtime, Clock* out);
 extern fn void fx_graph_clock_destroy(Clock clock);
 extern fn usz fx_graph_tick(Runtime runtime, Clock clock, double seconds, MayRunFn may_run, void* context);
@@ -173,6 +176,14 @@ fn uint Runtime.id(self) => fx_graph_runtime_id(self);
 *>
 fn void Runtime.set_watch(self, WatchFn watch, void* context = null) => fx_graph_set_watch(self, watch, context);
 fn void Runtime.set_budget(self, uint budget) => fx_graph_set_budget(self, budget);
+<*
+ What chance gives a graph from here on: the same after the same seed.
+*>
+fn void Runtime.set_seed(self, ulong seed) => fx_graph_set_seed(self, seed);
+<*
+ Whether a thing still is, asked where a graph asks; without one every thing is.
+*>
+fn void Runtime.set_there(self, ThereFn there, void* context = null) => fx_graph_set_there(self, there, context);
 
 <*
  A clock for the instances of one world: they wait by its time alone.
