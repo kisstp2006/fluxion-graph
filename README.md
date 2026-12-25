@@ -29,7 +29,7 @@ object it is on, and its **functions**, each a graph of nodes:
 A node is either an **action**, run in order along the links of its run
 pins - a set, a call, a branch, a loop, a wait - or **pure**, worked out
 where an action wants its value: math, a comparison, a get, a literal, an
-engine function marked pure. A node's `kind` is the catalog's name for it
+engine function marked pure, a component's field. A node's `kind` is the catalog's name for it
 (`flow.branch`, `math.add`, `call`), and a link joins two pins by their
 names, so a file keeps every node a newer catalog or a missing plugin has.
 What else a newer editor wrote in the graph, a variable, a function, a node or
@@ -50,11 +50,29 @@ a comment is kept as well, and written back as it was.
    "next_id": 5}]}
 ```
 
+A thing's **components** are reached by nodes of their own, made from what the
+engine describes of them:
+
+| Kind | `member` | What it does |
+| --- | --- | --- |
+| `component.get` | `Light.energy` | gives a field; pure |
+| `component.set` | `Light.energy` | sets it |
+| `component.has` | `Light` | whether the thing has one; pure |
+| `component.add`, `component.remove` | `Light` | gives it one, if it has none; takes it off, if it has one |
+
+A field within a field that is a record is named through it:
+`Light.position.x`. Whose component it is, a wire to the pin `of` says; without
+one it is the thing the graph is on, whatever value the file has there. A field
+of a thing that has no such component is an error at the node. Read-only fields
+and properties without a setter have no set; neither has text lying in a
+component, which the component would not own - a property's setter copies it.
+Lists, maps and fields of single bits are left out.
+
 ## Compiled
 
 ```csharp
 var api = ApiDescription.Parse(scriptApi.Describe());   // what the engine gives
-var result = GraphCompiler.Compile(GraphFile.Parse(json), api, trace: editing);
+var result = GraphCompiler.Compile(GraphFile.Parse(json), api, watched: editing);
 foreach (var p in result.Problems) Console.WriteLine(p);            // "update, node 7: ...": why there is no image
 foreach (var w in result.Warnings) Console.WriteLine(w);            // what runs, but is hardly meant
 
@@ -95,12 +113,36 @@ Instance on_door = vm.instance(door, entity)!;
 host.call_hook(door, update, (void*)on_door, { &dt })!;
 ```
 
+## Watched
+
+A graph compiled with `watched` has marks in its code, which tell an editor
+what runs, node by node, with the values there. Only the instances it looks at
+are told of:
+
+```csharp
+onHero.Watched = true;
+vm.Marked += mark =>                                        // in the middle of the call, which goes on when this returns
+{
+    // Ran: a node begins, its inputs ready. Seen: what a node gives is there. Took: the run goes along a wire.
+    Console.WriteLine($"{mark.Kind} {mark.Number}");        // the node, or the wire's place in Function.Links
+    for (int i = 0; i < mark.Count; i++) Console.WriteLine($"{Encoding.UTF8.GetString(mark.Pin(i))}: {mark.Value(i).ToJson()}");
+};
+```
+
+A pure node is only `Seen`: it has no turn of its own. One that asks again - a
+loop, a wait until - is `Ran` each time it asks. `mark.Calls()` are the graph's
+own functions it is in, and `mark.Frame` tells a deeper call of the same function
+from the one around it. What is told may take its time, which is all a
+breakpoint needs; it loads and reloads no graph meanwhile. What it throws ends
+the call, as an error at the node. In C it is `fx_graph_set_watch`,
+`fx_graph_instance_set_watched` and `fx_graph_mark_value`.
+
 ## How it holds together
 
 - **The image is checked once.** It names what it calls - engine
-  functions and events by name, with their parameters' type names - and
-  the VM finds them when it loads, so an image outlives a rebuilt engine,
-  and refuses one whose functions changed. Every instruction is verified
+  functions, events and components' fields by name, with their types' names - and
+  the VM finds them when it loads, so an image outlives a rebuilt engine
+  whose fields lie elsewhere, and refuses one whose functions or fields changed. Every instruction is verified
   then: operands inside their frame and aligned for their type, jumps onto
   instructions, calls that give what the callee takes. Running checks
   nothing.
@@ -151,9 +193,12 @@ host.call_hook(door, update, (void*)on_door, { &dt })!;
   with the node's id as its line, through the host's diagnostics.
 - **A reload keeps the game.** Instances stay put; their variables are
   carried over by name and type into the new layout.
-- **The editor lights what runs.** Compiled with `trace`, a node tells the
-  editor it ran (`GraphRuntime.Traced`), which it shows as a glow; what a
-  pin held is shown beside it.
+- **A component is found anew each time** a node reaches for it, as the engine
+  may have moved it since. A plain field is read and set where it lies, and
+  nobody is told; a property goes through its calls, which is how a component
+  hears that it changed.
+- **The editor lights what runs.** What the marks tell it (see [Watched](#watched))
+  it shows as a glow, and what a pin held beside it.
 
 ## The editor
 
@@ -218,8 +263,8 @@ editor are plain C#. Their dependencies are fetched by the build.
 
 | Folder | What is in it |
 | --- | --- |
-| `UnitTests/CoreTest/Graph/` | The C and C3 tests, on images laid out by hand; all that waits, by itself and at random beside a list of what must go on when. |
-| `UnitTests/ToolsTest/GraphCompiler/` | An API given from C#, a graph built, written and read back, compiled, loaded and run: hooks, a loop, a handler, a wait, a method on its object, vectors, an error at its node, a trace, a reload. Rings, thousands of nodes in a row, broken files, numbers of every size against C#, every problem at once, and three thousand graphs put together at random, those that compile loaded and run, what they wait for coming or not. |
+| `UnitTests/CoreTest/Graph/` | The C and C3 tests, on images laid out by hand; all that waits, by itself and at random beside a list of what must go on when; components and their fields; marks; and twenty thousand images broken at random. |
+| `UnitTests/ToolsTest/GraphCompiler/` | An API given from C#, a graph built, written and read back, compiled, loaded and run: hooks, a loop, a handler, a wait, a method on its object, vectors, an error at its node, marks, a reload. Components' fields, and what is told of a watched graph, in its order. Rings, thousands of nodes in a row, broken files, numbers of every size against C#, every problem at once, and three thousand graphs put together at random, those that compile loaded and run, what they wait for coming or not, and doing the same with marks as without. |
 | `UnitTests/EditorTest/GraphEditor/` | The editor without a window: frames read back as commands, and the pointer and keys acting on a graph. |
 | `Tools/Bench/` | The benchmark. |
 

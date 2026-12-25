@@ -134,10 +134,10 @@ sealed partial class FunctionCompiler
             {
                 WorkOutBefore(l.From);
                 var v = Value(l.From);
-                return want == null ? v : Cast(v, want);
+                return Given(n, pin, want == null ? v : Cast(v, want));
             }
             var t = want ?? (cat.FindPin(f, n, pin, false)?.Type is { Length: > 0 } pt ? Type(pt) : Type(api.Float));
-            return t == Module.Unknown ? Broken() : Constant(t, n.Values.GetValueOrDefault(pin) ?? unset);
+            return t == Module.Unknown ? Broken() : Given(n, pin, Constant(t, n.Values.GetValueOrDefault(pin) ?? unset));
         }
         catch (CompileError e)
         {
@@ -178,14 +178,22 @@ sealed partial class FunctionCompiler
         if (n.Kind == "entry" && unknownStart || flow!.IsInRing(n)) return Broken();
         if (cat.FindPin(f, n, e.Pin, true) is not { } pin) throw Error($"a wire from \"{e.Pin}\", which node {n.Id} does not have");
         if (pin.Exec) throw Error($"a wire from \"{e.Pin}\", which is where node {n.Id} runs on and no value");
-        if (n.Kind == "local.get") return Local(n);
+        if (n.Kind == "local.get")
+        {
+            SeenAgain(n, e.Pin, Local(n));
+            return Local(n);
+        }
         // Read on a way its node is not on: a zero, set when a call starts.
         if (!cat.IsPure(n)) return Output(n, e.Pin, Type(pin.Type));
 
         uint saved = node;
         node = n.Id;
         Val r;
-        try { r = Pure(n, e.Pin); }
+        try
+        {
+            r = Pure(n, e.Pin);
+            Seen(n, e.Pin, r);
+        }
         catch (CompileError wrong)
         {
             Tell(wrong.Node, wrong.Words);
@@ -245,9 +253,34 @@ sealed partial class FunctionCompiler
                 return v with { Slot = v.Slot.At(field.Offset), Type = Type(field.Type) };
             }
             case "call": return Call(n) ?? throw Error($"{n.Member} gives nothing");
+            case "component.get":
+            {
+                var field = api.Field(n.Member)!.Value;
+                object of = Of(n);
+                var d = Alloc(Type(field.Type));
+                Op(Graph.Op.GetF, Import(field), of, d);
+                return d;
+            }
+            case "component.has":
+            {
+                object of = Of(n);
+                var d = Alloc(Type(api.Bool));
+                Op(Graph.Op.HasC, m.Import(ImportKind.Component, n.Member, ""), of, d);
+                return d;
+            }
         }
         return Arithmetic(n);
     }
+
+    /// <summary>The thing whose component a node is about; without a wire what SELF gives, which the VM knows by itself.</summary>
+    object Of(Node n)
+    {
+        var handle = Type(api.Handle);
+        if (handle.Size != 8) throw Error($"a handle that is not 8 bytes");
+        return nodes.Into(n.Id, Catalog.Of) != null ? Input(n, Catalog.Of, handle) : ImageFormat.None;
+    }
+
+    uint Import(ComponentField field) => m.Import(ImportKind.Field, field.Component.Name, field.Path + ":" + field.Type);
 
     Val Arithmetic(Node n)
     {
@@ -413,7 +446,10 @@ sealed partial class FunctionCompiler
                     Move(copy, args[i]);
                     args[i] = copy;
                 }
+        bool runs = !cat.IsPure(n);
+        if (runs) Ran(n);
         Op(op, [target, r is { Type.Size: > 0 } given ? given : ImageFormat.None, ps.Count, .. args.Select(a => (object)a)]);
+        if (runs && r is { } gave) Seen(n, "value", gave);
         return r;
     }
 
@@ -434,6 +470,7 @@ sealed partial class FunctionCompiler
     /// the output is read where the action has not run.</summary>
     void Give(Node n, string pin, Val v)
     {
+        Seen(n, pin, v);
         var output = new End(n.Id, pin);
         if (!flow!.IsRead(output)) return;
         if (outputs.ContainsKey(output) || v.Changes || flow.MayBeReadUnset(output)) Move(Output(n, pin, v.Type), v);

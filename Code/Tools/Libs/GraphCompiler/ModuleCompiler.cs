@@ -9,16 +9,17 @@ using System.Text.Json.Nodes;
 namespace Fluxion.Graph.Compiler;
 
 /// <summary>What the functions share: the catalog, the variables' layout, the imports.</summary>
-sealed class Module(Catalog catalog, bool trace)
+sealed class Module(Catalog catalog, bool watched)
 {
     /// <summary>The type of what could not be worked out: a problem was told, and what it feeds tells none of its own.</summary>
     public static readonly TypeInfo Unknown = new("", TypeKind.Void, 4, 4);
 
     public readonly Catalog Catalog = catalog;
-    public readonly bool Trace = trace;
-    public readonly ImageWriter Image = new();
+    /// <summary>Compiled to be watched: with marks.</summary>
+    public readonly bool Watched = watched;
+    public readonly ImageWriter Image = new() { HasMarks = watched };
     public readonly Dictionary<string, (int Index, int Offset, TypeInfo Type)> Variables = [];
-    readonly Dictionary<(ImportKind, string), uint> imports = [];
+    readonly Dictionary<(ImportKind, string, string), uint> imports = [];
 
     public ApiDescription Api => Catalog.Api;
 
@@ -74,9 +75,9 @@ sealed class Module(Catalog catalog, bool trace)
 
     public uint Import(ImportKind kind, string name, string signature)
     {
-        if (imports.TryGetValue((kind, name), out uint i)) return i;
+        if (imports.TryGetValue((kind, name, signature), out uint i)) return i;
         Image.Imports.Add(new(kind, name, signature));
-        return imports[(kind, name)] = (uint)(Image.Imports.Count - 1);
+        return imports[(kind, name, signature)] = (uint)(Image.Imports.Count - 1);
     }
 
     /// <summary>Whether a value of <paramref name="t"/> is or has text: a pointer, which no constant can hold, and which a

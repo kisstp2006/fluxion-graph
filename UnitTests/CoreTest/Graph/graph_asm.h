@@ -26,7 +26,9 @@ typedef struct gasm {
     uint32_t ncode;
     fx_graph_line lines[256];
     uint32_t nline;
-    uint32_t instance_size, instance_align;
+    fx_graph_socket sockets[64];
+    uint32_t nsocket;
+    uint32_t instance_size, instance_align, flags;
 } gasm;
 
 #define OP(name) FX_GRAPH_OP_##name
@@ -91,6 +93,12 @@ static void gasm_emit(gasm *a, const uint32_t *words, size_t n) {
 /* What comes next came from node. */
 static inline void gasm_line(gasm *a, uint32_t node) { a->lines[a->nline++] = (fx_graph_line){a->nfn - 1, gasm_here(a), node}; }
 
+/* What the next mark shows: its number is that mark's operand. */
+static inline uint32_t gasm_socket(gasm *a, const char *pin, const char *type, uint32_t offset) {
+    a->sockets[a->nsocket] = (fx_graph_socket){gasm_name(a, pin), gasm_name(a, type), offset};
+    return a->nsocket++;
+}
+
 static uint32_t gasm_place(uint32_t *at, uint32_t size, uint32_t align) {
     *at = (*at + align - 1) / align * align;
     uint32_t p = *at;
@@ -100,7 +108,7 @@ static uint32_t gasm_place(uint32_t *at, uint32_t size, uint32_t align) {
 
 /* The image: header, then each section aligned. */
 static void *gasm_image(const gasm *a, size_t *len) {
-    fx_graph_header h = {.magic = FX_GRAPH_MAGIC, .format = FX_GRAPH_FORMAT, .instance_size = a->instance_size, .instance_align = a->instance_align ? a->instance_align : 1};
+    fx_graph_header h = {.magic = FX_GRAPH_MAGIC, .format = FX_GRAPH_FORMAT, .flags = a->flags, .instance_size = a->instance_size, .instance_align = a->instance_align ? a->instance_align : 1};
     uint32_t at = sizeof h;
     h.strings = (fx_graph_section){gasm_place(&at, a->nstr, 1), a->nstr};
     h.imports = (fx_graph_section){gasm_place(&at, a->nimp * sizeof(fx_graph_import), 4), a->nimp};
@@ -110,6 +118,7 @@ static void *gasm_image(const gasm *a, size_t *len) {
     h.constants = (fx_graph_section){gasm_place(&at, a->nconst, 16), a->nconst};
     h.code = (fx_graph_section){gasm_place(&at, a->ncode * 4, 4), a->ncode};
     h.lines = (fx_graph_section){gasm_place(&at, a->nline * sizeof(fx_graph_line), 4), a->nline};
+    h.sockets = (fx_graph_section){gasm_place(&at, a->nsocket * sizeof(fx_graph_socket), 4), a->nsocket};
     h.size = at;
     uint8_t *p = calloc(1, at);
     memcpy(p, &h, sizeof h);
@@ -121,6 +130,7 @@ static void *gasm_image(const gasm *a, size_t *len) {
     memcpy(p + h.constants.offset, a->consts, a->nconst);
     memcpy(p + h.code.offset, a->code, a->ncode * 4);
     memcpy(p + h.lines.offset, a->lines, a->nline * sizeof(fx_graph_line));
+    memcpy(p + h.sockets.offset, a->sockets, a->nsocket * sizeof(fx_graph_socket));
     *len = at;
     return p;
 }

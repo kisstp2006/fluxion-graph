@@ -75,7 +75,26 @@ static bool check_code(checker *c) {
             uint32_t op = code[pc];
             uint8_t d, s;
             switch (op) {
-            case FX_GRAPH_OP_NOP: case FX_GRAPH_OP_NODE: break;
+            case FX_GRAPH_OP_NOP: break;
+            case FX_GRAPH_OP_MARK:
+                ok = a[0] <= FX_GRAPH_MARK_TOOK && a[2] <= h->sockets.count && a[3] <= h->sockets.count - a[2];
+                for (uint32_t k = 0; ok && k < a[3]; k++) ok = fits(u->sockets[a[2] + k].offset, type_size(u->socket_types[a[2] + k]), 1, fs);
+                break;
+            case FX_GRAPH_OP_GETF: case FX_GRAPH_OP_SETF: {
+                if (a[0] >= h->imports.count || u->imports[a[0]].kind != FX_GRAPH_IMPORT_FIELD) { ok = false; break; }
+                const fx_reflect_type *t = c->import_types[(size_t)a[0] * (MAX_ARGS + 1)];
+                ok = (a[1] == FX_GRAPH_NONE || fits(a[1], 8, 8, fs)) && fits(a[2], type_size(t), type_align(t), fs);
+                if (ok && op == FX_GRAPH_OP_SETF && !u->components[a[0]].settable) ok = fail(c, "it sets a field that may only be read");
+                break;
+            }
+            case FX_GRAPH_OP_HASC: case FX_GRAPH_OP_ADDC: case FX_GRAPH_OP_DROPC: {
+                if (a[0] >= h->imports.count || u->imports[a[0]].kind != FX_GRAPH_IMPORT_COMPONENT) { ok = false; break; }
+                ok = (a[1] == FX_GRAPH_NONE || fits(a[1], 8, 8, fs)) && (op != FX_GRAPH_OP_HASC || fits(a[2], 1, 1, fs));
+                const fx_scripting_component_ops *ops = &u->components[a[0]].ops;
+                if (ok && op == FX_GRAPH_OP_ADDC && !ops->add) ok = fail(c, "it adds a component the engine adds by itself only");
+                if (ok && op == FX_GRAPH_OP_DROPC && !ops->remove) ok = fail(c, "it takes off a component the engine takes off by itself only");
+                break;
+            }
             case FX_GRAPH_OP_MOV4: ok = fits(a[0], 4, 4, fs) && fits(a[1], 4, 4, fs); break;
             case FX_GRAPH_OP_MOV8: ok = fits(a[0], 8, 8, fs) && fits(a[1], 8, 8, fs); break;
             case FX_GRAPH_OP_MOVN: ok = a[2] && fits(a[0], a[2], 1, fs) && fits(a[1], a[2], 1, fs); break;

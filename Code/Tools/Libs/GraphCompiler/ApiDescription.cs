@@ -9,12 +9,20 @@ namespace Fluxion.Graph.Compiler;
 /// <summary>A reflection type's kind, in fluxion_reflect.h's order.</summary>
 public enum TypeKind { Void, Bool, Int, Float, Enum, Pointer, String, Array, List, Map, Record, Variant, Optional, Function, Opaque, Type }
 
-public readonly record struct FieldInfo(string Name, string Type, int Offset);
+public readonly record struct FieldInfo(string Name, string Type, int Offset)
+{
+    /// <summary>One that may be read, and never set.</summary>
+    public bool ReadOnly { get; init; }
+    /// <summary>One read and set by the engine's calls; it lies nowhere.</summary>
+    public bool Property { get; init; }
+}
 
 public sealed record TypeInfo(string Name, TypeKind Kind, int Size, int Alignment, int Bits = 0, bool Signed = false)
 {
     /// <summary>A record's plain fields, by offset; properties and bit fields are left out.</summary>
     public List<FieldInfo> Fields { get; init; } = [];
+    /// <summary>A record's properties.</summary>
+    public List<FieldInfo> Properties { get; init; } = [];
     /// <summary>What an array, a list, an optional or a pointer is of.</summary>
     public string Item { get; init; } = "";
     /// <summary>An enum's names and what each is.</summary>
@@ -45,6 +53,12 @@ public sealed record HookInfo(string Name, string Doc, List<ParamInfo> Params, s
 
 public sealed record ClassInfo(string Name, string Doc, string Type, string Base, List<FunctionInfo> Methods);
 
+/// <summary>A component a thing may have: what <see cref="Type"/>, a record, has as its fields.</summary>
+public sealed record ComponentInfo(string Name, string Doc, string Type);
+
+/// <summary>A field of a component, or one within a field that is a record: "position.x".</summary>
+public readonly record struct ComponentField(ComponentInfo Component, string Path, string Type, bool CanSet);
+
 public sealed class ApiDescription
 {
     /// <summary>The flag of a function's that marks it pure, as the graph reads it: the engine sets it on a ScriptFunction.</summary>
@@ -57,6 +71,7 @@ public sealed class ApiDescription
     public string Handle = "";
     public Dictionary<string, FunctionInfo> Functions = [];
     public Dictionary<string, ClassInfo> Classes = [];
+    public Dictionary<string, ComponentInfo> Components = [];
     public Dictionary<string, EventInfo> Events = [];
     public Dictionary<string, HookInfo> Hooks = [];
     public Dictionary<string, TypeInfo> Types = [];
@@ -77,6 +92,51 @@ public sealed class ApiDescription
     /// <summary>Every function and method, methods by their whole name.</summary>
     public IEnumerable<FunctionInfo> AllFunctions() => Functions.Values.Concat(Classes.Values.SelectMany(c => c.Methods));
 
+    /// <summary>The fields and properties of a component that a graph can hold the values of.</summary>
+    public IEnumerable<ComponentField> FieldsOf(ComponentInfo component) =>
+        Type(component.Type) is not { } record ? [] :
+        record.Fields.Concat(record.Properties).Select(field => Field(component, field.Name)).OfType<ComponentField>();
+
+    /// <summary>A component's field by both names, "Light.energy" or "Light.position.x"; null when there is none, or one a
+    /// graph cannot hold: a list, single bits.</summary>
+    public ComponentField? Field(string name)
+    {
+        // Either name may have points in it.
+        for (int dot = name.LastIndexOf('.'); dot > 0; dot = name.LastIndexOf('.', dot - 1))
+            if (Components.TryGetValue(name[..dot], out var component) && Field(component, name[(dot + 1)..]) is { } field) return field;
+        return null;
+    }
+
+    ComponentField? Field(ComponentInfo component, string path)
+    {
+        var (type, field, canSet) = (component.Type, default(FieldInfo), true);
+        foreach (string name in path.Split('.'))
+        {
+            // What a property gives is a value of its own: nothing is set within it, or read.
+            if (field.Property || Type(type) is not { Kind: TypeKind.Record } record) return null;
+            field = record.Fields.Concat(record.Properties).FirstOrDefault(f => f.Name == name);
+            if (field.Name == null) return null;
+            type = field.Type;
+            canSet &= !field.ReadOnly;
+        }
+        if (Type(type) is not { } held || !IsHeld(held)) return null;
+        // Text set in place would not outlast the call; a property's setter copies it.
+        return new(component, path, type, canSet && (field.Property || !KeepsText(held)));
+    }
+
+    /// <summary>Whether a copy of the value's bytes, and of its text, is the whole of it.</summary>
+    bool IsHeld(TypeInfo t) => t.Kind switch
+    {
+        TypeKind.List or TypeKind.Map or TypeKind.Void or TypeKind.Variant => false,
+        TypeKind.Array => Type(t.Item) is { } item && IsHeld(item),
+        TypeKind.Optional => Type(t.Item) is { } item && IsHeld(item) && !KeepsText(item),
+        TypeKind.Record => t.Fields.All(f => Type(f.Type) is { } type && IsHeld(type)),
+        _ => true,
+    };
+
+    bool KeepsText(TypeInfo t) =>
+        t.Kind == TypeKind.String || t.Kind == TypeKind.Array && KeepsText(Type(t.Item)!) || t.Kind == TypeKind.Record && t.Fields.Any(f => KeepsText(Type(f.Type)!));
+
     public static ApiDescription Parse(string json)
     {
         using var doc = JsonDocument.Parse(json);
@@ -86,10 +146,13 @@ public sealed class ApiDescription
         foreach (var e in GraphFile.Items(r, "types"))
         {
             var t = new TypeInfo(GraphFile.Str(e, "name"), Enum.Parse<TypeKind>(GraphFile.Str(e, "kind"), true), Number(e, "size"), Number(e, "alignment"),
-                                 Number(e, "bits"), e.TryGetProperty("signed", out var s) && s.ValueKind == JsonValueKind.True) { Item = GraphFile.Str(e, "item") };
+                                 Number(e, "bits"), IsSet(e, "signed")) { Item = GraphFile.Str(e, "item") };
             foreach (var f in GraphFile.Items(e, "fields"))
-                if (f.TryGetProperty("offset", out var at) && !f.TryGetProperty("bit_size", out _))
-                    t.Fields.Add(new(GraphFile.Str(f, "name"), GraphFile.Str(f, "type"), at.GetInt32()));
+            {
+                var field = new FieldInfo(GraphFile.Str(f, "name"), GraphFile.Str(f, "type"), Number(f, "offset")) { ReadOnly = IsSet(f, "read_only"), Property = IsSet(f, "property") };
+                if (field.Property) t.Properties.Add(field);
+                else if (f.TryGetProperty("offset", out _) && !f.TryGetProperty("bit_size", out _)) t.Fields.Add(field);
+            }
             foreach (var x in GraphFile.Items(e, "members"))
                 if (x.TryGetProperty("value", out var value) && value.TryGetInt64(out long number)) t.Members.Add((GraphFile.Str(x, "name"), number));
             api.Types[t.Name] = t;
@@ -110,6 +173,8 @@ public sealed class ApiDescription
             foreach (var m in GraphFile.Items(e, "methods")) c.Methods.Add(ReadFunction(m, api.Handle, name));
             api.Classes[name] = c;
         }
+        foreach (var e in GraphFile.Items(r, "components"))
+            api.Components[GraphFile.Str(e, "name")] = new(GraphFile.Str(e, "name"), GraphFile.Str(e, "doc"), GraphFile.Str(e, "type"));
         foreach (var e in GraphFile.Items(r, "events"))
             api.Events[GraphFile.Str(e, "name")] = new(GraphFile.Str(e, "name"), GraphFile.Str(e, "doc"), GraphFile.Str(e, "payload"));
         foreach (var e in GraphFile.Items(r, "hooks"))
@@ -153,6 +218,8 @@ public sealed class ApiDescription
     static List<ParamInfo> Params(JsonElement e) =>
         [.. GraphFile.Items(e, "params").Select(p => new ParamInfo(GraphFile.Str(p, "name"), GraphFile.Str(p, "type"),
                                                                    p.TryGetProperty("default", out var d) ? JsonNode.Parse(d.GetRawText()) : null))];
+
+    static bool IsSet(JsonElement e, string name) => e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.True;
 
     static int Number(JsonElement e, string name) => e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Number ? p.GetInt32() : 0;
 }

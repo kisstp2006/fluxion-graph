@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // One function to code: its frame, its instructions, and the nodes that run in
-// their order. What the values are worked out by is in FunctionValues.cs, what
-// is told besides problems in FunctionWarnings.cs.
+// their order. What the values are worked out by is in FunctionValues.cs, the
+// marks for who watches in FunctionMarks.cs, what is told besides problems in
+// FunctionWarnings.cs.
 using System.Text.Json.Nodes;
 
 namespace Fluxion.Graph.Compiler;
@@ -155,6 +156,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
         foreach (var l in labels.Values)
             if (l.Pc < 0 && l.Patches.Count > 0) throw new InvalidOperationException("a jump to nowhere");
         foreach (int i in valueOperands) code[i] += (uint)shift;
+        WriteSockets(shift);
         return new(f.Name, Module.Signature(ps.Select(p => p.Type), res), f.Kind == FunctionKind.Handler ? ImageFormat.FunctionHandler : 0, ev,
                    [.. code], (uint)frame, [.. constants],
                    [.. slots.Select(s => ((uint)(s.Slot.Offset + shift), (uint)s.Type.Size))], (uint)(result?.Size ?? 0));
@@ -309,7 +311,11 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
         {
             if (nodes.Node(l.To.Node) == null) Tell(n.Id, $"a wire to node {l.To.Node}, which is gone", pin, l, Repair.TakeOffWire);
             else if (IsWithin(l.To.Node, k)) Tell(n.Id, $"a wire back to node {l.To.Node} from inside of it: it would lie within itself without end. A loop and a sequence go on by themselves where the run ends", pin, l, Repair.TakeOffWire);
-            else Run(l.To.Node, k);
+            else
+            {
+                Took(l);
+                Run(l.To.Node, k);
+            }
         }
         else if (k.Target != null) Op(Graph.Op.Jmp, k.Target);
         else Return(result == null ? null : Constant(result, null));
@@ -335,7 +341,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
         var n = nodes.Node(id)!;
         node = id;
         memo.Clear();
-        if (m.Trace) Op(Graph.Op.Node, id);
+        Begin(n);
         try { Action(n, k); }
         catch (CompileError e)
         {
@@ -351,15 +357,23 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
         switch (n.Kind)
         {
             case "entry" or "flow.reroute":
+                Ran(n);
+                foreach (var p in cat.Pins(f, n))
+                    if (p.Output && !p.Exec) Seen(n, p.Name, outputs[new(n.Id, p.Name)]);
                 Then(() => Chain(n, "then", k));
                 break;
             case "return":
-                Return(result == null ? null : Input(n, "value", result));
+            {
+                Val? v = result == null ? null : Input(n, "value", result);
+                Ran(n);
+                Return(v);
                 break;
+            }
             case "var.set":
             {
                 var (index, at, t) = Variable(n);
                 var v = Input(n, "value", t);
+                Ran(n);
                 if (m.HoldsText(t)) Op(Graph.Op.OutText, index, v);
                 else if (t.Size > 0) Op(Graph.Op.Out, at, v, t.Size);
                 Give(n, "value", v);
@@ -370,6 +384,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             {
                 var l = Local(n);
                 var v = Input(n, "value", l.Type);
+                Ran(n);
                 Move(l, v);
                 Give(n, "value", v);
                 Then(() => Chain(n, "then", k));
@@ -379,20 +394,46 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
                 Call(n);
                 Then(() => Chain(n, "then", k));
                 break;
+            case "component.set":
+            {
+                var field = api.Field(n.Member)!.Value;
+                var t = Type(field.Type);
+                object of = Of(n);
+                var v = Input(n, "value", t);
+                Ran(n);
+                Op(Graph.Op.SetF, Import(field), of, v);
+                Give(n, "value", v);
+                Then(() => Chain(n, "then", k));
+                break;
+            }
+            case "component.add" or "component.remove":
+            {
+                object of = Of(n);
+                Ran(n);
+                Op(n.Kind == "component.add" ? Graph.Op.AddC : Graph.Op.DropC, m.Import(ImportKind.Component, n.Member, ""), of);
+                Then(() => Chain(n, "then", k));
+                break;
+            }
             case "event.emit":
             {
                 var e = api.Events[n.Member];
                 uint im = m.Import(ImportKind.Event, e.Name, e.Payload);
-                if (e.Payload.Length > 0) Op(Graph.Op.Emit, im, Input(n, "payload", Type(e.Payload)));
-                else Op(Graph.Op.Emit, im, ImageFormat.None);
+                object payload = e.Payload.Length > 0 ? Input(n, "payload", Type(e.Payload)) : ImageFormat.None;
+                Ran(n);
+                Op(Graph.Op.Emit, im, payload);
                 Then(() => Chain(n, "then", k));
                 break;
             }
             case "flow.wait":
-                Op(Graph.Op.Wait, Input(n, "seconds", Type(api.Float)));
+            {
+                var seconds = Input(n, "seconds", Type(api.Float));
+                Ran(n);
+                Op(Graph.Op.Wait, seconds);
                 Then(() => Chain(n, "then", k));
                 break;
+            }
             case "flow.next_frame":
+                Ran(n);
                 Op(Graph.Op.Wait, Whole(Sc.F32, 0));
                 Then(() => Chain(n, "then", k));
                 break;
@@ -400,9 +441,12 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             {
                 // A frame first: one that is so already, in a loop, would never let the game go on.
                 var again = new Label();
+                Ran(n);
                 Bind(again);
                 Op(Graph.Op.Wait, Whole(Sc.F32, 0));
-                Op(Graph.Op.Jf, Input(n, "condition", Type(api.Bool)), again);
+                var condition = Input(n, "condition", Type(api.Bool));
+                Ran(n);
+                Op(Graph.Op.Jf, condition, again);
                 Then(() => Chain(n, "then", k));
                 break;
             }
@@ -412,10 +456,12 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
                 uint im = m.Import(ImportKind.Event, e.Name, e.Payload);
                 bool limited = nodes.Into(n.Id, "seconds") != null || n.Values.GetValueOrDefault("seconds") != null;
                 object seconds = limited ? Input(n, "seconds", Type(api.Float)) : ImageFormat.None;
-                object payload = flow!.IsRead(new(n.Id, "payload")) ? Output(n, "payload", Type(e.Payload)) : ImageFormat.None;
+                Val? payload = flow!.IsRead(new(n.Id, "payload")) || m.Watched && e.Payload.Length > 0 ? Output(n, "payload", Type(e.Payload)) : null;
                 var (came, late) = (Alloc(Type(api.Bool)), new Label());
-                Op(Graph.Op.Hear, im, seconds, came, payload);
+                Ran(n);
+                Op(Graph.Op.Hear, im, seconds, came, payload is { } into ? into : ImageFormat.None);
                 Op(Graph.Op.Jf, came, late);
+                if (payload is { } heard) Seen(n, "payload", heard);
                 Then(() => Chain(n, "came", k),
                      () => { Bind(late); Chain(n, "late", k); });
                 break;
@@ -423,7 +469,9 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             case "flow.branch":
             {
                 var no = new Label();
-                Op(Graph.Op.Jf, Input(n, "condition", Type(api.Bool)), no);
+                var condition = Input(n, "condition", Type(api.Bool));
+                Ran(n);
+                Op(Graph.Op.Jf, condition, no);
                 Then(() => Chain(n, "true", k),
                      () => { Bind(no); Chain(n, "false", k); });
                 break;
@@ -431,6 +479,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             case "flow.sequence":
             {
                 // Each way but the last comes back to where the next begins.
+                Ran(n);
                 int count = Catalog.SequenceCount(n);
                 void Way(int i, Label? here)
                 {
@@ -450,7 +499,9 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             {
                 var (head, exit) = (new Label(), new Label());
                 Bind(head);
-                Op(Graph.Op.Jf, Input(n, "condition", Type(api.Bool)), exit);
+                var condition = Input(n, "condition", Type(api.Bool));
+                Ran(n);
+                Op(Graph.Op.Jf, condition, exit);
                 Then(() => Chain(n, "body", new Cont(conts++, head, n.Id, k)),
                      () => { Bind(exit); Chain(n, "then", k); });
                 break;
@@ -460,6 +511,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
                 var it = Type(api.Int);
                 if (Class(it) != Sc.I32) throw Error($"a loop's index is {it.Name}, not a 32-bit integer");
                 var (from, to) = (Input(n, "from", it), Input(n, "to", it));
+                Ran(n);
                 var index = Output(n, "index", it);
                 var end = Alloc(it);
                 // The end first: it may be read from the index this loop had before.
@@ -470,6 +522,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
                 var more = Alloc(Type(api.Bool));
                 Op(Graph.Op.LtI32, more, index, end);
                 Op(Graph.Op.Jf, more, exit);
+                Seen(n, "index", index);
                 Then(() => Chain(n, "body", new Cont(conts++, step, n.Id, k)), () =>
                 {
                     node = n.Id;
@@ -496,6 +549,16 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
         "event.emit" or "event.wait" when !api.Events.ContainsKey(n.Member) => $"the engine has no event called {n.Member}",
         "var.get" or "var.set" when !m.Variables.ContainsKey(n.Member) => $"no variable called {n.Member}",
         "local.get" or "local.set" when !locals.ContainsKey(n.Member) => $"no local called {n.Member}",
+        "component.get" or "component.set" => FieldFault(n),
+        "component.has" or "component.add" or "component.remove" when !api.Components.ContainsKey(n.Member) => $"the engine has no component called {n.Member}",
+        _ => null,
+    };
+
+    FormattableString? FieldFault(Node n) => api.Field(n.Member) switch
+    {
+        null when !api.Components.Keys.Any(name => n.Member.StartsWith(name + ".")) => $"the engine has no component with a field called {n.Member}",
+        null => $"no component has a field called {n.Member} that a graph can hold",
+        { CanSet: false } when n.Kind == "component.set" => $"{n.Member} can only be read",
         _ => null,
     };
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // The image laid out as fluxion_graph.h says: the header, then strings,
-// imports, functions, slots, variables, constants (16-aligned), code and
-// lines, little-endian.
+// imports, functions, slots, variables, constants (16-aligned), code, lines
+// and sockets, little-endian.
 using System.Text;
 
 namespace Fluxion.Graph.Compiler;
@@ -21,9 +21,12 @@ public sealed class ImageWriter
     public List<VariableImage> Variables = [];
     /// <summary>Function, pc, node: by function, then pc.</summary>
     public List<(uint Function, uint Pc, uint Node)> Lines = [];
+    /// <summary>What the marks show, each mark's one after another.</summary>
+    public List<(string Pin, string Type, uint Offset)> Sockets = [];
+    public bool HasMarks;
     public uint InstanceSize, InstanceAlign = 1;
 
-    const int HeaderSize = 88;
+    const int HeaderSize = 96, SocketSize = 20;
 
     readonly MemoryStream texts = new();
     readonly Dictionary<string, (uint, uint)> textAt = [];
@@ -53,7 +56,7 @@ public sealed class ImageWriter
             return at[s] = n;
         }
         foreach (var s in Imports.SelectMany(i => new[] { i.Name, i.Signature }).Concat(Functions.SelectMany(f => new[] { f.Name, f.Signature }))
-                              .Concat(Variables.SelectMany(v => new[] { v.Name, v.Type })))
+                              .Concat(Variables.SelectMany(v => new[] { v.Name, v.Type })).Concat(Sockets.SelectMany(s => new[] { s.Pin, s.Type })))
             Name(s);
 
         // The constants: each function's, 16-aligned, then the variables' initial values.
@@ -74,7 +77,7 @@ public sealed class ImageWriter
              sSlots = sFunctions + (uint)Functions.Count * 56, slotCount = (uint)Functions.Sum(f => f.Params.Length),
              sVariables = sSlots + slotCount * 8, sConstants = Up(sVariables + Variables.Count * 32, 16),
              sCode = sConstants + (uint)consts.Length, codeCount = (uint)Functions.Sum(f => f.Code.Length),
-             sLines = sCode + codeCount * 4, size = sLines + (uint)Lines.Count * 12;
+             sLines = sCode + codeCount * 4, sSockets = sLines + (uint)Lines.Count * 12, size = sSockets + (uint)Sockets.Count * SocketSize;
 
         var o = new MemoryStream((int)size);
         var w = new BinaryWriter(o);
@@ -82,9 +85,9 @@ public sealed class ImageWriter
         void Named((uint Offset, uint Length) n) => Words(n.Offset, n.Length);
         void Pad(uint to) { while (o.Length < to) w.Write((byte)0); }
 
-        Words(ImageFormat.Magic, ImageFormat.Version, size, 0, InstanceSize, InstanceAlign,
+        Words(ImageFormat.Magic, ImageFormat.Version, size, HasMarks ? ImageFormat.HasMarks : 0, InstanceSize, InstanceAlign,
               sStrings, (uint)strings.Length, sImports, (uint)Imports.Count, sFunctions, (uint)Functions.Count, sSlots, slotCount,
-              sVariables, (uint)Variables.Count, sConstants, (uint)consts.Length, sCode, codeCount, sLines, (uint)Lines.Count);
+              sVariables, (uint)Variables.Count, sConstants, (uint)consts.Length, sCode, codeCount, sLines, (uint)Lines.Count, sSockets, (uint)Sockets.Count);
         w.Write(strings.ToArray());
         Pad(sImports);
         foreach (var i in Imports)
@@ -116,6 +119,12 @@ public sealed class ImageWriter
         w.Write(consts.ToArray());
         foreach (var f in Functions) Words(f.Code);
         foreach (var l in Lines) Words(l.Function, l.Pc, l.Node);
+        foreach (var s in Sockets)
+        {
+            Named(at[s.Pin]);
+            Named(at[s.Type]);
+            Words(s.Offset);
+        }
         w.Flush();
         return o.ToArray();
     }

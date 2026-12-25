@@ -55,11 +55,12 @@ public sealed class CompileResult
 
 public static class GraphCompiler
 {
-    /// <param name="trace">Put a NODE instruction before each node that runs, for an editor to light it up as it runs.</param>
-    public static CompileResult Compile(GraphFile file, ApiDescription api, bool trace = false)
+    /// <param name="watched">With marks, for <see cref="GraphRuntime.Marked"/> to be told of each node, value and wire of
+    /// the instances watched. They cost the others a jump each.</param>
+    public static CompileResult Compile(GraphFile file, ApiDescription api, bool watched = false)
     {
         var result = new CompileResult();
-        var m = new Module(new Catalog(api, file), trace);
+        var m = new Module(new Catalog(api, file), watched);
         m.Lay(result.Problems);
         var functions = new List<FunctionCompiler>();
         for (int i = 0; i < file.Functions.Count; i++)

@@ -19,8 +19,20 @@ static unsafe partial class Native
         public byte** extensions;
         public nuint extension_count;
         public uint budget;
-        public delegate* unmanaged[Cdecl]<void*, ulong, uint, uint, void> trace;
-        public void* trace_context;
+        public delegate* unmanaged[Cdecl]<void*, NativeMark*, void> watch;
+        public void* watch_context;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct NativeMark
+    {
+        public void* instance, tag;
+        public ulong module;
+        public MarkKind kind;
+        public uint number, function, pc, depth, values;
+        public byte* frame;
+        public uint socket;
+        public byte* calls;
     }
 
     internal static void Check(int status, string what)
@@ -34,7 +46,10 @@ static unsafe partial class Native
     [LibraryImport(Lib)] internal static partial int fx_graph_runtime_create(void* host, Options* options, void** runtime);
     [LibraryImport(Lib)] internal static partial void fx_graph_runtime_destroy(void* runtime);
     [LibraryImport(Lib)] internal static partial uint fx_graph_runtime_id(void* runtime);
-    [LibraryImport(Lib)] internal static partial void fx_graph_set_trace(void* runtime, delegate* unmanaged[Cdecl]<void*, ulong, uint, uint, void> trace, void* context);
+    [LibraryImport(Lib)] internal static partial void fx_graph_set_watch(void* runtime, delegate* unmanaged[Cdecl]<void*, NativeMark*, void> watch, void* context);
+    [LibraryImport(Lib)] internal static partial byte fx_graph_mark_value(NativeMark* mark, uint index, ReflectStr* pin, Value* value);
+    [LibraryImport(Lib)] internal static partial byte fx_graph_mark_place(NativeMark* mark, uint up, GraphPlace* place);
+    [LibraryImport(Lib)] internal static partial void fx_graph_instance_set_watched(void* instance, byte watched);
     [LibraryImport(Lib)] internal static partial void fx_graph_set_budget(void* runtime, uint budget);
     [LibraryImport(Lib)] internal static partial nuint fx_graph_tick(void* runtime, void* clock, double seconds,
         delegate* unmanaged[Cdecl]<void*, void*, void*, byte> may_run, void* context);
@@ -72,21 +87,24 @@ public sealed unsafe class GraphRuntime : IDisposable
     /// <summary>What counts the seconds of the instances created without a clock of their own.</summary>
     public GraphClock Clock { get; }
     internal void* Handle => handle;
-    /// <summary>A NODE instruction ran: module, function, node. Set only while an editor watches: it costs a call per node.</summary>
-    public event Action<ulong, uint, uint>? Traced
+    /// <summary>Told of every mark that a watched instance (<see cref="GraphInstance.Watched"/>) of a graph compiled to be
+    /// watched comes to, in the middle of its call, which goes on when this returns: it may take its time, and so hold the
+    /// game still at a node. It may read, call the engine and dispose instances; it loads, reloads and unloads no graph.
+    /// What it throws ends the call, as an error at the node.</summary>
+    public event GraphWatch? Marked
     {
         add
         {
-            traced += value;
-            Native.fx_graph_set_trace(handle, &OnTrace, (void*)GCHandle.ToIntPtr(self));
+            marked += value;
+            Native.fx_graph_set_watch(handle, &OnMark, (void*)GCHandle.ToIntPtr(self));
         }
         remove
         {
-            traced -= value;
-            if (traced == null) Native.fx_graph_set_trace(handle, null, null);
+            marked -= value;
+            if (marked == null) Native.fx_graph_set_watch(handle, null, null);
         }
     }
-    Action<ulong, uint, uint>? traced;
+    GraphWatch? marked;
 
     public static uint AbiVersion => Native.fx_graph_abi_version();
 
@@ -191,8 +209,76 @@ public sealed unsafe class GraphRuntime : IDisposable
         (Marshal.PtrToStringUTF8((nint)Native.fx_graph_op_name((uint)op)), (int)Native.fx_graph_op_operands((uint)op));
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static void OnTrace(void* context, ulong module, uint function, uint node) =>
-        (GCHandle.FromIntPtr((nint)context).Target as GraphRuntime)?.traced?.Invoke(module, function, node);
+    static void OnMark(void* context, Native.NativeMark* mark)
+    {
+        try
+        {
+            // Whose it is, before one of those told disposes it.
+            var on = mark->tag == null ? null : GCHandle.FromIntPtr((nint)mark->tag).Target as GraphInstance;
+            (GCHandle.FromIntPtr((nint)context).Target as GraphRuntime)?.marked?.Invoke(new GraphMark(mark, on));
+        }
+        catch (Exception e) { FluxionScripting.Raise((int)GraphError.Failed, e.Message); }
+    }
+}
+
+/// <summary>Told of a mark while its call stands still.</summary>
+public delegate void GraphWatch(GraphMark mark);
+
+/// <summary>A function in the middle of a call, by its place in the image, and the node it is at.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public readonly record struct GraphPlace(uint Function, uint Node);
+
+/// <summary>What a watched instance came to: a node that begins, a node's values, a wire. Good while it is told.</summary>
+public readonly unsafe ref struct GraphMark
+{
+    readonly Native.NativeMark* mark;
+
+    internal GraphMark(Native.NativeMark* mark, GraphInstance? instance)
+    {
+        this.mark = mark;
+        Instance = instance;
+    }
+
+    /// <summary>Null for one whose <see cref="GraphInstance"/> nothing holds any more.</summary>
+    public GraphInstance? Instance { get; }
+    public ulong Module => mark->module;
+    public MarkKind Kind => mark->kind;
+    /// <summary>The node, or the wire by its place in <c>Function.Links</c>.</summary>
+    public uint Number => mark->number;
+    /// <summary>The function, by its place in the file.</summary>
+    public uint Function => mark->function;
+    /// <summary>How many of the graph's own calls the function is in.</summary>
+    public int Depth => (int)mark->depth;
+    /// <summary>Where the call's values are: of two calls that both still run on a thread, the inner one's are higher.</summary>
+    public nint Frame => (nint)mark->frame;
+
+    /// <summary>How many values it shows.</summary>
+    public int Count => (int)mark->values;
+    /// <summary>The image's number for value <paramref name="index"/>: the same pin of the same node has the same each time,
+    /// until the graph is loaded again.</summary>
+    public uint Socket(int index) => mark->socket + (uint)index;
+
+    /// <summary>Value <paramref name="index"/>, to be read now.</summary>
+    public Value Value(int index) => At(index).Value;
+    /// <summary>The pin that value <paramref name="index"/> is at.</summary>
+    public ReadOnlySpan<byte> Pin(int index) => At(index).Pin.Utf8;
+
+    (ReflectStr Pin, Value Value) At(int index)
+    {
+        ReflectStr pin;
+        Value value;
+        if (Native.fx_graph_mark_value(mark, (uint)index, &pin, &value) == 0) throw new ArgumentOutOfRangeException(nameof(index));
+        return (pin, value);
+    }
+
+    /// <summary>The graph's own calls it is in, this one first.</summary>
+    public GraphPlace[] Calls()
+    {
+        var calls = new GraphPlace[mark->depth + 1];
+        fixed (GraphPlace* p = calls)
+            for (uint up = 0; up < calls.Length; up++) Native.fx_graph_mark_place(mark, up, p + up);
+        return calls;
+    }
 }
 
 /// <summary>The time a world's graphs wait by. Disposed, the calls that wait by it end.</summary>
@@ -296,6 +382,13 @@ public sealed unsafe class GraphInstance : IDisposable
     public ulong Module { get; }
     /// <summary>What the host has it for: a script, an entity. Its to set and read.</summary>
     public object? Owner { get; set; }
+    /// <summary>Whether <see cref="GraphRuntime.Marked"/> is told what it runs. Kept through a reload.</summary>
+    public bool Watched
+    {
+        get => watched;
+        set => Native.fx_graph_instance_set_watched(handle, (watched = value) ? (byte)1 : (byte)0);
+    }
+    bool watched;
     /// <summary>What a host's CallHook and an entry take as their instance.</summary>
     public nint Pointer => (nint)handle;
     /// <summary>Its variables, as the image lays them out, until the next reload. Their text is read here, and written

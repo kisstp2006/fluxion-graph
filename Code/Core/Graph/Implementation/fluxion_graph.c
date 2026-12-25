@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /*
  * The runtime: images loaded and checked, instances and their event
- * handlers. The interpreter is in fluxion_graph_vm.inl, the calls that wait
- * in fluxion_graph_waits.inl.
+ * handlers. The interpreter is in fluxion_graph_vm.inl, what it does with
+ * components in fluxion_graph_components.inl, what it tells who watches in
+ * fluxion_graph_watch.inl, the calls that wait in fluxion_graph_waits.inl.
  */
 #include "fluxion_graph.h"
 
@@ -60,6 +61,16 @@ static bool reserve(void **items, uint32_t *capacity, uint32_t count, size_t siz
     return true;
 }
 
+/* A value's bytes: the sizes graphs move most, without a call to memcpy. */
+static FX_ALWAYS_INLINE void copy(uint8_t *to, const uint8_t *from, uint32_t n) {
+    if (FX_LIKELY(n == 4)) memcpy(to, from, 4);
+    else if (n == 8) memcpy(to, from, 8);
+    else {
+        for (; n >= 8; n -= 8, to += 8, from += 8) memcpy(to, from, 8);
+        for (; n; n--) *to++ = *from++;
+    }
+}
+
 static bool same(const char *a, size_t alen, const char *b, size_t blen) { return alen == blen && memcmp(a, b, alen) == 0; }
 
 /* ------------------------------------------------------------------ the runtime's state */
@@ -85,6 +96,18 @@ typedef struct callee {
     bool heard;
 } callee;
 
+/* What an import of a component, or of a field of one, is found as. */
+typedef struct component {
+    fx_scripting_component_ops ops;
+    void *context;
+    /* The field: where it is in the component and how big, or its calls if it
+     * is a property; and its text, in the unit's texts. */
+    uint32_t offset, size;
+    const fx_reflect_field *property;
+    uint32_t text_first, text_count;
+    bool settable;
+} component;
+
 /* Some of the unit's texts. */
 typedef struct text_span {
     uint32_t first, count;
@@ -103,11 +126,13 @@ struct unit {
     const uint8_t *consts;
     const uint32_t *code;
     const fx_graph_line *lines;
-    /* Per import: a function's invoke, an event's id. */
+    const fx_graph_socket *sockets;
+    /* Per import: a function's invoke, an event's id, a component. */
     callee *calls;
     uint32_t *events;
+    component *components;
     entry *entries;
-    const fx_reflect_type **var_types;
+    const fx_reflect_type **var_types, **socket_types;
     /* Where text is: in a call's result, a function's frame from its
      * parameters, the instance from its variables, each variable's in order. */
     uint32_t *texts;
@@ -138,6 +163,8 @@ struct fx_graph_instance {
     listener *listeners;
     fx_scripting_subscription *subs;
     uint32_t sub_count;
+    /* Its marks are told. */
+    bool watched;
     fx_graph_instance *prev, *next;
 };
 
@@ -212,8 +239,8 @@ struct fx_graph_runtime {
     fx_scripting_events *events;
     uint32_t id;
     uint64_t budget;
-    fx_graph_trace_fn trace;
-    void *trace_context;
+    fx_graph_watch_fn watch;
+    void *watch_context;
     fx_graph_instance *instances;
     /* Those destroyed while a graph ran. */
     fx_graph_instance *gone;
@@ -400,6 +427,8 @@ static FX_NOINLINE fx_graph_outcome suspend(unit *u, fx_graph_instance *inst, co
 static FX_NOINLINE fx_graph_outcome begin_call(unit *u, vm_stack *st, uint8_t *base, uint32_t fo, const uint32_t *ip);
 static FX_NOINLINE bool assign_variable(const unit *u, uint32_t i, uint8_t *memory, const uint8_t *value);
 
+#include "fluxion_graph_components.inl"
+#include "fluxion_graph_watch.inl"
 #include "fluxion_graph_vm.inl"
 
 /* ------------------------------------------------------------------ calls */
@@ -565,14 +594,79 @@ static bool signature_types(checker *c, const char *s, size_t len, const fx_refl
     return true;
 }
 
+/* What a value keeps outside of its own bytes. */
+#define KEEPS_TEXT 1u
+/* Items, or text that text_places does not find: a copy of its bytes is no copy. */
+#define KEEPS_MORE 2u
+
+static uint32_t kept_outside(const fx_reflect_type *t) {
+    uint32_t kept = 0;
+    switch (fx_reflect_type_kind(t)) {
+    case FX_REFLECT_STRING: return KEEPS_TEXT;
+    case FX_REFLECT_LIST: case FX_REFLECT_MAP: return KEEPS_MORE;
+    case FX_REFLECT_ARRAY: return kept_outside(fx_reflect_type_child(t));
+    case FX_REFLECT_OPTIONAL: return kept_outside(fx_reflect_type_child(t)) ? KEEPS_MORE : 0;
+    case FX_REFLECT_RECORD: case FX_REFLECT_VARIANT:
+        for (size_t i = 0, n = fx_reflect_type_field_count(t); i < n; i++) {
+            const fx_reflect_field *f = fx_reflect_type_field_at(t, i);
+            if (!f->get) kept |= kept_outside(f->type);
+        }
+        return kept && fx_reflect_type_kind(t) == FX_REFLECT_VARIANT ? KEEPS_MORE : kept;
+    default: return 0;
+    }
+}
+
+/* An import of a component, or of a field of it: field is "position.x:float",
+ * its type kept in type. */
+static bool resolve_component(checker *c, component *out, const char *name, size_t name_len, bool whole, const char *field, size_t field_len,
+                              const fx_reflect_type **type) {
+    uint32_t id = fx_scripting_api_component(c->api, name, name_len);
+    if (id == FX_SCRIPTING_NONE) return fail(c, "it uses a component the engine does not have");
+    const fx_scripting_component *found = fx_scripting_api_component_at(c->api, id);
+    out->ops = found->ops;
+    out->context = found->context;
+    out->settable = true;
+    if (whole) return true;
+    const char *colon = memchr(field, ':', field_len), *end = field + field_len;
+    if (!colon) return fail(c, "a field with no type");
+    const fx_reflect_type *t = found->type;
+    const fx_reflect_field *f = NULL;
+    size_t offset = 0;
+    for (const char *p = field; p <= colon;) {
+        const char *dot = memchr(p, '.', (size_t)(colon - p)), *stop = dot ? dot : colon;
+        size_t i = fx_reflect_type_kind(t) == FX_REFLECT_RECORD && !(f && f->get) ? fx_reflect_type_field_index(t, p, (size_t)(stop - p)) : SIZE_MAX;
+        if (i == SIZE_MAX) return fail(c, "it uses a field its component does not have");
+        f = fx_reflect_type_field_at(t, i);
+        if (f->bit_size) return fail(c, "it uses a field of single bits");
+        t = f->type;
+        offset += f->offset;
+        out->settable &= f->get ? f->set != NULL : !(f->flags & FX_REFLECT_READ_ONLY_FIELD);
+        p = stop + 1;
+    }
+    fx_reflect_str is = fx_reflect_type_name(t);
+    if (!same(is.ptr, is.len, colon + 1, (size_t)(end - colon - 1))) return fail(c, "it uses a field whose type has changed");
+    uint32_t kept = kept_outside(t);
+    if (kept & KEEPS_MORE) return fail(c, "it uses a field that is a list or holds one");
+    *type = t;
+    out->offset = (uint32_t)(offset - (f->get ? f->offset : 0));
+    out->size = (uint32_t)fx_reflect_type_size(t);
+    out->property = f->get ? f : NULL;
+    out->settable &= f->get || !kept;
+    out->text_first = c->u->text_count;
+    if (!text_places(c, t, 0)) return false;
+    out->text_count = c->u->text_count - out->text_first;
+    return true;
+}
+
 static bool resolve_imports(checker *c) {
     unit *u = c->u;
     uint32_t count = u->h->imports.count;
     u->calls = calloc(count ? count : 1, sizeof *u->calls);
     u->events = calloc(count ? count : 1, sizeof *u->events);
+    u->components = calloc(count ? count : 1, sizeof *u->components);
     c->import_types = calloc((size_t)(count ? count : 1) * (MAX_ARGS + 1), sizeof *c->import_types);
     c->import_params = calloc(count ? count : 1, sizeof *c->import_params);
-    if (!u->calls || !u->events || !c->import_types || !c->import_params) return fail(c, "out of memory");
+    if (!u->calls || !u->events || !u->components || !c->import_types || !c->import_params) return fail(c, "out of memory");
     char sig[1024];
     for (uint32_t i = 0; i < count; i++) {
         const fx_graph_import *im = &u->imports[i];
@@ -603,6 +697,9 @@ static bool resolve_imports(checker *c) {
             if (!same(pn.ptr, pn.len, want, im->signature.len)) return fail(c, "it uses an event whose payload has changed");
             types[0] = p;
             u->events[i] = id;
+        } else if (im->kind == FX_GRAPH_IMPORT_FIELD || im->kind == FX_GRAPH_IMPORT_COMPONENT) {
+            if (!resolve_component(c, &u->components[i], name, im->name.len, im->kind == FX_GRAPH_IMPORT_COMPONENT, want, im->signature.len, types))
+                return false;
         } else {
             return fail(c, "an import of an unknown kind");
         }
@@ -695,6 +792,21 @@ static bool check_variables(checker *c) {
     return true;
 }
 
+/* The types of what the marks show; where each is, the code that has the mark
+ * says. */
+static bool check_sockets(checker *c) {
+    unit *u = c->u;
+    const uint32_t count = u->h->sockets.count;
+    if (!(u->socket_types = calloc(count ? count : 1, sizeof *u->socket_types))) return fail(c, "out of memory");
+    for (uint32_t i = 0; i < count; i++) {
+        const fx_graph_socket *s = &u->sockets[i];
+        if (!name_ok(u, s->pin) || !name_ok(u, s->type)) return fail(c, "a socket's name is out of bounds");
+        if (!(u->socket_types[i] = fx_reflect_registry_find(c->types, text(u, s->type), s->type.len)))
+            return fail(c, "a socket of a type the registry does not know");
+    }
+    return true;
+}
+
 /* Whether bytes offset .. offset + size of the instance reach a variable's
  * text, which only IN_TEXT and OUT_TEXT may. */
 static bool touches_text(const unit *u, uint32_t offset, uint32_t size) {
@@ -713,8 +825,10 @@ static void free_unit(unit *u) {
     afree(u->bytes);
     free(u->calls);
     free(u->events);
+    free(u->components);
     free(u->entries);
     free(u->var_types);
+    free(u->socket_types);
     free(u->texts);
     free(u->fn_texts);
     free(u->var_texts);
@@ -755,7 +869,8 @@ static bool rt_load(void *context, fx_scripting_host *host, fx_scripting_module 
     bool ok = section_ok(h, h->strings, 1, 1) && section_ok(h, h->imports, sizeof(fx_graph_import), 4) &&
               section_ok(h, h->functions, sizeof(fx_graph_function), 4) && section_ok(h, h->slots, sizeof(fx_graph_slot), 4) &&
               section_ok(h, h->variables, sizeof(fx_graph_variable), 4) && section_ok(h, h->constants, 1, 16) &&
-              section_ok(h, h->code, 4, 4) && section_ok(h, h->lines, sizeof(fx_graph_line), 4);
+              section_ok(h, h->code, 4, 4) && section_ok(h, h->lines, sizeof(fx_graph_line), 4) &&
+              section_ok(h, h->sockets, sizeof(fx_graph_socket), 4);
     if (!ok) fail(&c, "a section out of bounds");
     if (ok) {
         u->strings = (const char *)u->bytes + h->strings.offset;
@@ -766,7 +881,8 @@ static bool rt_load(void *context, fx_scripting_host *host, fx_scripting_module 
         u->consts = u->bytes + h->constants.offset;
         u->code = (const uint32_t *)(u->bytes + h->code.offset);
         u->lines = (const fx_graph_line *)(u->bytes + h->lines.offset);
-        ok = resolve_imports(&c) && check_functions(&c) && check_variables(&c) && check_code(&c);
+        u->sockets = (const fx_graph_socket *)(u->bytes + h->sockets.offset);
+        ok = resolve_imports(&c) && check_functions(&c) && check_variables(&c) && check_sockets(&c) && check_code(&c);
     }
     if (ok && !(u->entries = malloc(sizeof *u->entries * (h->functions.count ? h->functions.count : 1)))) ok = fail(&c, "out of memory");
     free(c.import_types);
@@ -1001,8 +1117,8 @@ fx_scripting_status fx_graph_runtime_create(fx_scripting_host *host, const fx_gr
     rt->clock.rt = rt;
     rt->events = fx_scripting_host_events(host);
     rt->budget = o.budget;
-    rt->trace = o.trace;
-    rt->trace_context = o.trace_context;
+    rt->watch = o.watch;
+    rt->watch_context = o.watch_context;
     rt->name = dup_c(o.name ? o.name : "graph");
     rt->extensions = calloc(o.extension_count, sizeof *rt->extensions);
     bool ok = rt->name && rt->extensions;
@@ -1043,9 +1159,9 @@ void fx_graph_runtime_destroy(fx_graph_runtime *rt) {
 
 uint32_t fx_graph_runtime_id(const fx_graph_runtime *rt) { return rt->id; }
 
-void fx_graph_set_trace(fx_graph_runtime *rt, fx_graph_trace_fn trace, void *context) {
-    rt->trace = trace;
-    rt->trace_context = context;
+void fx_graph_set_watch(fx_graph_runtime *rt, fx_graph_watch_fn watch, void *context) {
+    rt->watch = watch;
+    rt->watch_context = context;
 }
 
 void fx_graph_set_budget(fx_graph_runtime *rt, uint32_t budget) { rt->budget = budget; }
@@ -1088,6 +1204,7 @@ void fx_graph_instance_destroy(fx_graph_instance *inst) {
     /* A graph that runs on this thread is in the middle of a call out: its frames say so. */
     if (stack.top) {
         inst->clock = NULL;
+        inst->watched = false;
         inst->next = rt->gone;
         rt->gone = inst;
     } else {
@@ -1099,6 +1216,7 @@ void fx_graph_instance_destroy(fx_graph_instance *inst) {
 fx_scripting_module fx_graph_instance_module(const fx_graph_instance *inst) { return inst->module; }
 void *fx_graph_instance_memory(const fx_graph_instance *inst) { return inst->memory; }
 void fx_graph_instance_set_tag(fx_graph_instance *inst, void *tag) { inst->tag = tag; }
+void fx_graph_instance_set_watched(fx_graph_instance *inst, bool watched) { inst->watched = watched; }
 
 /* A variable of the instance's by name; FX_GRAPH_NONE if there is none. */
 static uint32_t variable_named(const fx_graph_instance *inst, const char *name, size_t len) {

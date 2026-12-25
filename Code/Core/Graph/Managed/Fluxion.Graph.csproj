@@ -8,7 +8,7 @@
     <IsAotCompatible>true</IsAotCompatible>
     <PackageId>Fluxion.Graph</PackageId>
     <Version>0.2.0</Version>
-    <Description>C# API for the Fluxion Graph VM: compiled graphs run as a runtime of a Fluxion Scripting host, their instances, waits and traces, and the image format.</Description>
+    <Description>C# API for the Fluxion Graph VM: compiled graphs run as a runtime of a Fluxion Scripting host, their instances, waits and marks, and the image format.</Description>
     <!-- Where the shared libraries are: `zig build native` puts them in zig-out/bin (Windows) or zig-out/lib. -->
     <FluxionGraphNativeDir Condition="'$(FluxionGraphNativeDir)' == '' and '$(OS)' == 'Windows_NT'">$(MSBuildThisFileDirectory)../../../../zig-out/bin</FluxionGraphNativeDir>
     <FluxionGraphNativeDir Condition="'$(FluxionGraphNativeDir)' == ''">$(MSBuildThisFileDirectory)../../../../zig-out/lib</FluxionGraphNativeDir>

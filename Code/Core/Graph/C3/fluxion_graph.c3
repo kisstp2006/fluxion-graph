@@ -22,10 +22,14 @@
 module fluxion::core::graph;
 import fluxion::core::scripting, fluxion::foundation::reflect;
 
-const uint ABI_VERSION = 3;
+const uint ABI_VERSION = 4;
 const uint MAGIC = 0x42475846;
-const uint FORMAT = 1;
+const uint FORMAT = 2;
 const uint NONE = 0xFFFF_FFFF;
+<*
+ In a header's flags: the image has marks, so what runs on it can be watched.
+*>
+const uint HAS_MARKS = 1;
 
 const CInt ERROR_DIVIDE = 1;
 const CInt ERROR_BUDGET = 2;
@@ -33,6 +37,15 @@ const CInt ERROR_INSTANCE = 3;
 const CInt ERROR_OUT_OF_MEMORY = 4;
 const CInt ERROR_STACK = 5;
 const CInt ERROR_FAILED = 6;
+const CInt ERROR_COMPONENT = 7;
+
+<*
+ What a mark tells: a node begins, its inputs ready; what a node gives is in
+ its place; the run goes along a wire.
+*>
+const CInt MARK_RAN = 0;
+const CInt MARK_SEEN = 1;
+const CInt MARK_TOOK = 2;
 
 <*
  How a call stands, or ended.
@@ -46,7 +59,7 @@ typedef Runtime = void*;
 typedef Instance = void*;
 typedef Clock = void*;
 
-alias TraceFn = fn void(void* context, ulong mod, uint function, uint node);
+alias WatchFn = fn void(void* context, Mark* mark);
 alias MayRunFn = fn bool(void* context, Instance instance, void* tag);
 alias EndedFn = fn void(void* context, CInt how, void* result);
 
@@ -64,7 +77,34 @@ struct Header
 {
 	uint magic, format, size, flags;
 	uint instance_size, instance_align;
-	Section strings, imports, functions, slots, variables, constants, code, lines;
+	Section strings, imports, functions, slots, variables, constants, code, lines, sockets;
+}
+
+<*
+ What a watched instance came to; good until the watch returns.
+*>
+struct Mark
+{
+	Instance instance;
+	void* tag;
+	ulong mod;
+	CInt kind;
+	// The node, or the wire by its place in the function's list of them.
+	uint number;
+	uint function, pc;
+	uint depth;
+	uint values;
+	char* frame;
+	uint socket;
+	char* calls;
+}
+
+<*
+ A function in the middle of a call, and the node it is at.
+*>
+struct Place
+{
+	uint function, node;
 }
 
 struct Options
@@ -73,15 +113,18 @@ struct Options
 	ZString* extensions;
 	usz extension_count;
 	uint budget;
-	TraceFn trace;
-	void* trace_context;
+	WatchFn watch;
+	void* watch_context;
 }
 
 extern fn uint fx_graph_abi_version();
 extern fn CInt fx_graph_runtime_create(Host host, Options* options, Runtime* out);
 extern fn void fx_graph_runtime_destroy(Runtime runtime);
 extern fn uint fx_graph_runtime_id(Runtime runtime);
-extern fn void fx_graph_set_trace(Runtime runtime, TraceFn trace, void* context);
+extern fn void fx_graph_set_watch(Runtime runtime, WatchFn watch, void* context);
+extern fn void fx_graph_instance_set_watched(Instance instance, bool watched);
+extern fn bool fx_graph_mark_value(Mark* mark, uint index, Str* pin, Value* out);
+extern fn bool fx_graph_mark_place(Mark* mark, uint up, Place* out);
 extern fn void fx_graph_set_budget(Runtime runtime, uint budget);
 extern fn CInt fx_graph_clock_create(Runtime runtime, Clock* out);
 extern fn void fx_graph_clock_destroy(Clock clock);
@@ -125,7 +168,10 @@ fn Runtime? runtime(Host host, Options* options = null)
 
 fn void Runtime.free(self) => fx_graph_runtime_destroy(self);
 fn uint Runtime.id(self) => fx_graph_runtime_id(self);
-fn void Runtime.set_trace(self, TraceFn trace, void* context = null) => fx_graph_set_trace(self, trace, context);
+<*
+ Told of the marks watched instances come to, in the middle of their calls.
+*>
+fn void Runtime.set_watch(self, WatchFn watch, void* context = null) => fx_graph_set_watch(self, watch, context);
 fn void Runtime.set_budget(self, uint budget) => fx_graph_set_budget(self, budget);
 
 <*
@@ -192,6 +238,20 @@ fn void* Instance.memory(self) => fx_graph_instance_memory(self);
  What the host knows it by, told to a tick's may_run.
 *>
 fn void Instance.set_tag(self, void* tag) => fx_graph_instance_set_tag(self, tag);
+<*
+ Whether the watch is told of it: no, until this says so.
+*>
+fn void Instance.set_watched(self, bool watched) => fx_graph_instance_set_watched(self, watched);
+
+<*
+ A value a mark shows, to be read now, and the name of its pin. False past
+ the last.
+*>
+fn bool Mark.value(&self, uint index, Str* pin, Value* out) => fx_graph_mark_value(self, index, pin, out);
+<*
+ The graph's own calls a mark is in, the innermost first. False past the last.
+*>
+fn bool Mark.place(&self, uint up, Place* out) => fx_graph_mark_place(self, up, out);
 <*
  An event for this instance alone: its calls that wait for it have it.
 *>

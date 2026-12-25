@@ -12,28 +12,28 @@ const uint OP_RET = 13;
 const uint OP_ADD_F32 = 40;
 
 <*
- Header at 0, strings at 88, the function at 112, its slot at 168, the
- variable at 176, the code at 208: 264 bytes.
+ Header at 0, strings at 96, the function at 120, its slot at 176, the
+ variable at 184, the code at 216: 272 bytes.
 *>
 fn char[] mover(char[] buf) @local
 {
 	Header* h = (Header*)buf.ptr;
-	*h = { .magic = graph::MAGIC, .format = graph::FORMAT, .size = 264, .instance_size = 4, .instance_align = 4,
-	       .strings = { 88, 22 }, .imports = { 264, 0 }, .functions = { 112, 1 }, .slots = { 168, 1 }, .variables = { 176, 1 },
-	       .constants = { 208, 0 }, .code = { 208, 14 }, .lines = { 264, 0 } };
+	*h = { .magic = graph::MAGIC, .format = graph::FORMAT, .size = 272, .instance_size = 4, .instance_align = 4,
+	       .strings = { 96, 22 }, .imports = { 272, 0 }, .functions = { 120, 1 }, .slots = { 176, 1 }, .variables = { 184, 1 },
+	       .constants = { 224, 0 }, .code = { 216, 14 }, .lines = { 272, 0 }, .sockets = { 272, 0 } };
 	String text = "updatefloat:totalfloat";
-	mem::copy(&buf[88], text.ptr, text.len);
+	mem::copy(&buf[96], text.ptr, text.len);
 	// name, signature, flags, event, code, code_size, frame_size, constants, constants_size, params, param_count, result_size
 	uint[*] function = { 0, 6, 6, 6, 0, graph::NONE, 0, 14, 32, 0, 0, 0, 1, 0 };
 	uint[*] slot = { 16, 4 };
 	// name, type, offset, size, initial, flags
 	uint[*] variable = { 12, 5, 17, 5, 0, 4, graph::NONE, 0 };
 	uint[*] code = { OP_IN, 20, 0, 4, OP_ADD_F32, 20, 20, 16, OP_OUT, 0, 20, 4, OP_RET, graph::NONE };
-	mem::copy(&buf[112], &function, function.len * 4);
-	mem::copy(&buf[168], &slot, slot.len * 4);
-	mem::copy(&buf[176], &variable, variable.len * 4);
-	mem::copy(&buf[208], &code, code.len * 4);
-	return buf[:264];
+	mem::copy(&buf[120], &function, function.len * 4);
+	mem::copy(&buf[176], &slot, slot.len * 4);
+	mem::copy(&buf[184], &variable, variable.len * 4);
+	mem::copy(&buf[216], &code, code.len * 4);
+	return buf[:272];
 }
 
 fn void runs_a_graph() @test
@@ -52,7 +52,7 @@ fn void runs_a_graph() @test
 	defer vm.free();
 	defer host.free();
 
-	char[272] buf @align(16);
+	char[288] buf @align(16);
 	ulong door;
 	host.load("res://door.fxgb", mover(&buf), &door)!!;
 	test::@check(host.has_hook(door, update), "the hook found");
@@ -73,5 +73,5 @@ fn void runs_a_graph() @test
 
 	buf[0] = 0;
 	ulong bad;
-	test::@check(@catch(host.load("res://bad.fxgb", mover(&buf)[:263], &bad)) == scripting::LOAD_FAILED, "a cut image refused");
+	test::@check(@catch(host.load("res://bad.fxgb", mover(&buf)[:271], &bad)) == scripting::LOAD_FAILED, "a cut image refused");
 }

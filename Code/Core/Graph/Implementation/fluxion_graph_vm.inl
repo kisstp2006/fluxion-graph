@@ -26,15 +26,6 @@ LOADER(double, f64)
 LOADER(uint8_t, bl)
 #undef LOADER
 
-/* A value's bytes: the sizes graphs move most, without a call to memcpy. */
-static FX_ALWAYS_INLINE void copy(uint8_t *to, const uint8_t *from, uint32_t n) {
-    if (FX_LIKELY(n == 4)) memcpy(to, from, 4);
-    else if (n == 8) memcpy(to, from, 8);
-    else {
-        for (; n >= 8; n -= 8, to += 8, from += 8) memcpy(to, from, 8);
-        for (; n; n--) *to++ = *from++;
-    }
-}
 
 static FX_ALWAYS_INLINE int32_t to_i32(double x) {
     return x != x ? 0 : x <= -2147483648.0 ? INT32_MIN : x >= 2147483647.0 ? INT32_MAX : (int32_t)x;
@@ -302,9 +293,24 @@ dispatch:
         ip += 4 + ip[3];
         NEXT();
     }
-    CASE(NODE) {
-        if (rt->trace) CALLING_OUT(), rt->trace(rt->trace_context, u->module, fi, ip[1]);
-        ip += 2;
+    CASE(MARK) {
+        if (FX_UNLIKELY(inst->watched)) {
+            CALLING_OUT();
+            if (FX_UNLIKELY(!tell_watch(u, inst, base, fo, ip))) goto raised;
+        }
+        ip += 5;
+        NEXT();
+    }
+    CASE(GETF) CASE(SETF) {
+        CALLING_OUT();
+        if (FX_UNLIKELY(!reach_field(st, u, inst, base, fo, ip))) goto raised;
+        ip += 4;
+        NEXT();
+    }
+    CASE(HASC) CASE(ADDC) CASE(DROPC) {
+        CALLING_OUT();
+        if (FX_UNLIKELY(!reach_component(u, inst, base, fo, ip))) goto raised;
+        ip += *ip == FX_GRAPH_OP_HASC ? 4 : 3;
         NEXT();
     }
 

@@ -3,7 +3,7 @@
 // through the model, written and read back as JSON, compiled, loaded into
 // the VM through the scripting host and run - hooks, a loop, a handler, a
 // call of its own, a wait, a method on its object, vectors, an error at its
-// node, a trace and a reload; then text kept in variables, a record's field
+// node, marks and a reload; then text kept in variables, a record's field
 // and a local. Run with `zig build test-managed`.
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -372,14 +372,17 @@ static unsafe class Program
         var ds = host.Diagnostics(mover);
         Check(ds.Length == 1 && ds[0].Line == divide && ds[0].Code == (int)GraphError.Divide && Int("count") == 100, $"at its node: {ds.FirstOrDefault()}");
 
-        // Traced: the nodes light up as they run.
-        var traced = GraphCompiler.Compile(read, desc, trace: true);
-        Check(host.Reload(mover, traced.Image!) == ScriptingStatus.Ok, "reloaded with a trace");
+        // Watched: the nodes light up as they run.
+        var watched = GraphCompiler.Compile(read, desc, watched: true);
+        Check(host.Reload(mover, watched.Image!) == ScriptingStatus.Ok, "reloaded with marks");
         var lit = new List<uint>();
-        vm.Traced += (_, _, n) => lit.Add(n);
+        vm.Marked += mark => { if (mark.Kind == MarkKind.Ran) lit.Add(mark.Number); };
+        host.CallHook(mover, score, (void*)on.Pointer, null, &points);
+        Check(lit.Count == 0, "nobody watches it yet");
+        on.Watched = true;
         host.CallHook(mover, score, (void*)on.Pointer, null, &points);
         var scoreFn = read.Function("score")!;
-        Check(lit.Count == 5 && lit[0] == scoreFn.Nodes[0].Id && lit[^1] == scoreFn.Nodes[2].Id, "traced: " + string.Join(",", lit));
+        Check(lit.Count == 5 && lit[0] == scoreFn.Nodes[0].Id && lit[^1] == scoreFn.Nodes[2].Id, "watched: " + string.Join(",", lit));
 
         // Reloaded with one more variable: the rest carried over by name.
         var v2 = GraphCompiler.Compile(Mover(2, out _), desc);

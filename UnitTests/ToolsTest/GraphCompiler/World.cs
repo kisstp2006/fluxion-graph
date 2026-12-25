@@ -30,8 +30,21 @@ struct Label
     public ReflectStr Name;
 }
 
+struct Lamp
+{
+    public float Energy;
+    public Point At;
+    public ReflectStr Name;
+    public int Colour;
+}
+
 sealed unsafe class World : IDisposable
 {
+    /// <summary>The things there are, by their handles from 1; what an instance of <see cref="Run"/> is on.</summary>
+    public const int Things = 16, Own = 7;
+    static readonly Lamp* lamps = (Lamp*)NativeMemory.AllocZeroed(Things, (nuint)sizeof(Lamp));
+    static readonly bool[] lit = new bool[Things];
+
     static readonly List<string> kept = [];
     static byte* room;
 
@@ -70,6 +83,7 @@ sealed unsafe class World : IDisposable
         api.AddFunction(new("load", &Load, text, [i32], ["id"], flags: ApiDescription.TakesTimeFlag));
         api.AddFunction(new("rest", &Rest, default, [], flags: ApiDescription.TakesTimeFlag));
         api.AddFunction(new("turn", &Turn, point, [point], ["point"]));
+        api.AddComponent("Lamp", types.Record<Lamp>("Lamp"), &GetLamp, &AddLamp, &RemoveLamp, doc: "A light.");
         HitEvent = api.AddEvent("hit", f32);
         NamedEvent = api.AddEvent("named", label);
         PairEvent = api.AddEvent("pair", types.ArrayOf(text, 2));
@@ -114,7 +128,7 @@ sealed unsafe class World : IDisposable
     {
         var compiled = GraphCompiler.Compile(graph, Api);
         if (compiled.Image == null) throw new Exception("does not compile: " + string.Join("; ", compiled.Problems));
-        var instance = Vm.CreateInstance(Load(compiled.Image), 7);
+        var instance = Vm.CreateInstance(Load(compiled.Image), Own);
         prepare?.Invoke(instance);
         var status = Host.CallHook(instance.Module, RunHook, (void*)instance.Pointer);
         if (status != ScriptingStatus.Ok) throw new Exception("run: " + string.Join("; ", Host.Diagnostics(instance.Module).Select(d => d.Message)));
@@ -122,6 +136,35 @@ sealed unsafe class World : IDisposable
     }
 
     public static T Get<T>(GraphInstance on, string name) where T : unmanaged => *(T*)on.Variable(name)!.Value.Address;
+
+    /// <summary>A thing's lamp, there or not.</summary>
+    public static ref Lamp LampOf(ulong thing, bool isLit = true)
+    {
+        lit[thing] = isLit;
+        return ref lamps[thing];
+    }
+
+    public static bool HasLamp(ulong thing) => lit[thing];
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void* GetLamp(void* context, ulong thing) => thing < Things && lit[thing] ? lamps + thing : null;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void* AddLamp(void* context, ulong thing)
+    {
+        if (thing >= Things) return null;
+        if (!lit[thing]) lamps[thing] = new() { Energy = 1 };
+        lit[thing] = true;
+        return lamps + thing;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static byte RemoveLamp(void* context, ulong thing)
+    {
+        bool had = thing < Things && lit[thing];
+        if (had) lit[thing] = false;
+        return had ? (byte)1 : (byte)0;
+    }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static void Keep(void* context, void** args, void* result) => kept.Add((*(float*)args[0]).ToString(System.Globalization.CultureInfo.InvariantCulture));

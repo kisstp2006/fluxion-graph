@@ -36,7 +36,7 @@ static void name_of(void *context, void *const *args, void *result) {
 }
 
 /* The mover graph; v2 lays its variables out otherwise and adds one. */
-static void *mover(bool v2, bool traced, size_t *len) {
+static void *mover(bool v2, size_t *len) {
     static gasm g;
     gasm *a = &g;
     memset(a, 0, sizeof *a);
@@ -60,14 +60,12 @@ static void *mover(bool v2, bool traced, size_t *len) {
     int32_t one = 1;
     gasm_function(a, "update", "float:", 48, &one, 4, (fx_graph_slot[]){{16, 4}}, 1, 0);
     gasm_line(a, 1);
-    if (traced) E(a, OP(NODE), 1);
     E(a, OP(IN), 20, speed, 4);
     E(a, OP(MUL_F32), 24, 20, 16);
     E(a, OP(IN), 32, total, 4);
     E(a, OP(ADD_F32), 32, 32, 24);
     E(a, OP(OUT), total, 32, 4);
     gasm_line(a, 2);
-    if (traced) E(a, OP(NODE), 2);
     E(a, OP(IN), 28, count, 4);
     E(a, OP(ADD_I32), 28, 28, 0);
     E(a, OP(OUT), count, 28, 4);
@@ -178,16 +176,10 @@ static int32_t var_i(fx_graph_instance *inst, const char *name) {
     return *(int32_t *)v.ptr;
 }
 
-static int traced_nodes[8], traced;
-static void trace(void *context, fx_scripting_module module, uint32_t function, uint32_t node) {
-    (void)context, (void)module, (void)function;
-    if (traced < 8) traced_nodes[traced] = (int)node;
-    traced++;
-}
 
 static void test_run(void) {
     size_t len;
-    void *image = mover(false, true, &len);
+    void *image = mover(false, &len);
     fx_scripting_module m;
     OK(fx_scripting_host_load(host, S("res://mover.fxgb"), image, len, &m));
     free(image);
@@ -199,17 +191,15 @@ static void test_run(void) {
     OK(fx_graph_instance_create(rt, m, 78, NULL, &other));
     FX_CHECK(var_f(inst, "speed") == 2 && var_i(inst, "count") == 0);
 
-    /* The hook, traced. */
-    fx_graph_set_trace(rt, trace, NULL);
+    /* The hook. */
     float dt = 0.5f;
     void *dargs[] = {&dt};
     OK(fx_scripting_host_call_hook(host, m, update_hook, inst, dargs, NULL));
     FX_CHECK(var_f(inst, "total") == 1 && var_i(inst, "count") == 1);
-    FX_CHECK(traced == 2 && traced_nodes[0] == 1 && traced_nodes[1] == 2);
-    fx_graph_set_trace(rt, NULL, NULL);
+
     void *both[] = {inst, other};
     OK(fx_scripting_host_call_hook_all(host, m, update_hook, both, 2, dargs));
-    FX_CHECK(var_f(inst, "total") == 2 && var_f(other, "total") == 1 && traced == 2);
+    FX_CHECK(var_f(inst, "total") == 2 && var_f(other, "total") == 1);
 
     /* A loop, a call of its own, an engine call, SELF, vectors. */
     int32_t n = 10, r = 0;
@@ -257,7 +247,7 @@ static void test_run(void) {
     FX_CHECK(fx_graph_tick(rt, NULL, 0.3, NULL, NULL) == 1 && var_i(inst, "count") == before + 11 && fx_graph_waiting(rt) == 0);
 
     /* An instance of another module is refused. */
-    image = mover(false, false, &len);
+    image = mover(false, &len);
     fx_scripting_module m2;
     OK(fx_scripting_host_load(host, S("res://other.fxgb"), image, len, &m2));
     free(image);
@@ -270,7 +260,7 @@ static void test_run(void) {
     FX_CHECK(fx_graph_waiting(rt) == 1);
     float total = var_f(inst, "total");
     int32_t count = var_i(inst, "count");
-    image = mover(true, false, &len);
+    image = mover(true, &len);
     OK(fx_scripting_host_reload(host, m, image, len));
     free(image);
     FX_CHECK(fx_graph_waiting(rt) == 0);

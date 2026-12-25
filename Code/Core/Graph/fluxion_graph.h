@@ -11,6 +11,8 @@
  *                 found in the scripting API by name and type, every
  *                 instruction checked once - runs their hooks and event
  *                 handlers, and resumes those that wait.
+ *   a watch       told what runs, node by node and wire by wire, with the
+ *                 values there, on the instances an editor looks at.
  *   a clock       the time the waits of some instances are counted by: a
  *                 host with several worlds gives each its own.
  *   an instance   a graph on an object: its variables, the value SELF
@@ -46,7 +48,7 @@ extern "C" {
 #endif
 
 /* Changes whenever a declaration below does. */
-#define FX_GRAPH_ABI_VERSION 3
+#define FX_GRAPH_ABI_VERSION 4
 FX_GRAPH_API uint32_t fx_graph_abi_version(void);
 
 /* ------------------------------------------------------------------ the image */
@@ -54,7 +56,7 @@ FX_GRAPH_API uint32_t fx_graph_abi_version(void);
 /* "FXGB", as the first four bytes of an image. */
 #define FX_GRAPH_MAGIC 0x42475846u
 /* The image format this reads: an image of another is refused. */
-#define FX_GRAPH_FORMAT 1
+#define FX_GRAPH_FORMAT 2
 /* No import, function, offset or result. */
 #define FX_GRAPH_NONE UINT32_MAX
 
@@ -69,10 +71,14 @@ typedef struct fx_graph_section {
     uint32_t offset, count;
 } fx_graph_section;
 
+/* The image has marks (MARK), so what runs on it can be watched. */
+#define FX_GRAPH_HAS_MARKS 1u
+
 typedef struct fx_graph_header {
     uint32_t magic, format;
     /* The whole image, in bytes. */
     uint32_t size;
+    /* FX_GRAPH_HAS_MARKS. */
     uint32_t flags;
     /* An instance's variables: bytes, and their alignment (a power of two,
      * at most 16). */
@@ -85,6 +91,7 @@ typedef struct fx_graph_header {
     fx_graph_section constants; /* bytes, 16-aligned */
     fx_graph_section code;      /* uint32_t words, 4-aligned */
     fx_graph_section lines;     /* fx_graph_line, by function then pc */
+    fx_graph_section sockets;   /* fx_graph_socket: what the marks show */
 } fx_graph_header;
 
 typedef enum fx_graph_import_kind {
@@ -94,6 +101,13 @@ typedef enum fx_graph_import_kind {
     FX_GRAPH_IMPORT_FUNCTION = 0,
     /* An event; signature: its payload's type name, or empty. */
     FX_GRAPH_IMPORT_EVENT = 1,
+    /* A field of a component of the API's: name is the component's, signature
+     * the field's and its type's ("energy:float"). A field within a field that
+     * is a record is named through it: "position.x:float". Where it lies in
+     * memory is found when the image loads. */
+    FX_GRAPH_IMPORT_FIELD = 2,
+    /* A component as a whole; no signature. */
+    FX_GRAPH_IMPORT_COMPONENT = 3,
 } fx_graph_import_kind;
 
 typedef struct fx_graph_import {
@@ -152,6 +166,15 @@ typedef struct fx_graph_line {
     uint32_t function, pc, node;
 } fx_graph_line;
 
+/* An input or an output of a node, as a mark shows it. */
+typedef struct fx_graph_socket {
+    fx_graph_name pin;
+    /* As the reflection registry names it. */
+    fx_graph_name type;
+    /* In the frame of the mark's function. */
+    uint32_t offset;
+} fx_graph_socket;
+
 /*
  * The code: each instruction an opcode word and its operands, one word
  * each. F is a byte offset in the frame, V one in the instance, T a word
@@ -165,7 +188,11 @@ typedef struct fx_graph_line {
  *   CALL import, F result|NONE, N argc, F arg...
  *   CALLG function, F result|NONE, N argc, F arg...
  *   EMIT import, F payload|NONE   RET F result|NONE
- *   WAIT F seconds (F32)          NODE id: tells the trace, nothing else
+ *   WAIT F seconds (F32)
+ *   MARK kind, number, N socket, N count
+ *                                 tells the watch, nothing else: an
+ *                                 fx_graph_mark_kind and what it is about,
+ *                                 with count sockets of the image from socket
  *   AWAIT import, F result|NONE, N argc, F arg...
  *                                 as CALL, of a function that may take time:
  *                                 goes on at once if it is done when it
@@ -174,6 +201,15 @@ typedef struct fx_graph_line {
  *                                 waits for an event its instance hears, for
  *                                 so long at most: came (B) says whether it
  *                                 did; if not, the payload is all zero
+ *   GETF import, F thing|NONE, F dst
+ *   SETF import, F thing|NONE, F src
+ *                                 a field of a component on a thing, a handle
+ *                                 (8 bytes), or NONE for what SELF gives; one
+ *                                 without the component raises
+ *   HASC import, F thing|NONE, F dst (B)
+ *   ADDC/DROPC import, F thing|NONE
+ *                                 whether a thing has the component; it added
+ *                                 if it has none, or taken off if it has one
  *   op_T F dst, F a, F b          the binary ones: ADD..LE, MOD, AND, OR, XOR
  *   op_T F dst, F a               NEG, ABS..CEIL, NOT, the conversions A_B
  *   Vop F dst, F a, F b, N        VADD..VDIV, VSCALE (b one F32), VDOT (dst F32)
@@ -187,6 +223,10 @@ typedef struct fx_graph_line {
  *   OUT_TEXT N variable, F src    and set: each text copied as the
  *                                 instance's own, the one before freed
  *
+ * A field that is a property is read and set by its calls: how a host is told
+ * that a component changed. Its setter copies what text it is given. Text of
+ * a plain field is read, and never set: it would not outlast the call.
+ *
  * An integer wraps; division by zero raises; a float converted to an
  * integer it does not fit is clamped (NaN is 0). A comparison gives B.
  *
@@ -199,7 +239,7 @@ typedef struct fx_graph_line {
  */
 #define FX_GRAPH_OPS(X) \
     X(NOP, 0) X(MOV4, 2) X(MOV8, 2) X(MOVN, 3) X(IN, 3) X(OUT, 3) X(SELF, 1) \
-    X(JMP, 1) X(JT, 2) X(JF, 2) X(CALL, 3) X(CALLG, 3) X(EMIT, 2) X(RET, 1) X(WAIT, 1) X(NODE, 1) \
+    X(JMP, 1) X(JT, 2) X(JF, 2) X(CALL, 3) X(CALLG, 3) X(EMIT, 2) X(RET, 1) X(WAIT, 1) X(MARK, 4) \
     X(ADD_I32, 3) X(SUB_I32, 3) X(MUL_I32, 3) X(DIV_I32, 3) X(MOD_I32, 3) X(MIN_I32, 3) X(MAX_I32, 3) X(NEG_I32, 2) \
     X(EQ_I32, 3) X(NE_I32, 3) X(LT_I32, 3) X(LE_I32, 3) \
     X(ADD_I64, 3) X(SUB_I64, 3) X(MUL_I64, 3) X(DIV_I64, 3) X(MOD_I64, 3) X(MIN_I64, 3) X(MAX_I64, 3) X(NEG_I64, 2) \
@@ -212,7 +252,8 @@ typedef struct fx_graph_line {
     X(I32_I64, 2) X(I32_F32, 2) X(I32_F64, 2) X(I64_I32, 2) X(I64_F32, 2) X(I64_F64, 2) \
     X(F32_I32, 2) X(F32_I64, 2) X(F32_F64, 2) X(F64_I32, 2) X(F64_I64, 2) X(F64_F32, 2) X(B_I32, 2) X(I32_B, 2) \
     X(VADD, 4) X(VSUB, 4) X(VMUL, 4) X(VDIV, 4) X(VSCALE, 4) X(VDOT, 4) X(VNEG, 3) X(VLEN, 3) \
-    X(TEXT, 3) X(IN_TEXT, 2) X(OUT_TEXT, 2) X(AWAIT, 3) X(HEAR, 4)
+    X(TEXT, 3) X(IN_TEXT, 2) X(OUT_TEXT, 2) X(AWAIT, 3) X(HEAR, 4) \
+    X(GETF, 3) X(SETF, 3) X(HASC, 3) X(ADDC, 2) X(DROPC, 2)
 
 typedef enum fx_graph_op {
 #define FX_GRAPH_OP_ENUM(name, operands) FX_GRAPH_OP_##name,
@@ -238,6 +279,8 @@ typedef enum fx_graph_error {
     FX_GRAPH_ERROR_STACK = 5,
     /* What a call waited for failed: fx_graph_fail says why. */
     FX_GRAPH_ERROR_FAILED = 6,
+    /* A component that the thing does not have, or no thing. */
+    FX_GRAPH_ERROR_COMPONENT = 7,
 } fx_graph_error;
 
 /* ------------------------------------------------------------------ the runtime */
@@ -246,8 +289,10 @@ typedef struct fx_graph_runtime fx_graph_runtime;
 typedef struct fx_graph_instance fx_graph_instance;
 typedef struct fx_graph_clock fx_graph_clock;
 
-/* A NODE instruction ran: an editor lights the node. */
-typedef void (*fx_graph_trace_fn)(void *context, fx_scripting_module module, uint32_t function, uint32_t node);
+typedef struct fx_graph_mark fx_graph_mark;
+
+/* A watched instance came to a mark: see "watching". */
+typedef void (*fx_graph_watch_fn)(void *context, const fx_graph_mark *mark);
 
 typedef struct fx_graph_options {
     /* The runtime's name in the host: NULL for "graph". */
@@ -257,8 +302,8 @@ typedef struct fx_graph_options {
     size_t extension_count;
     /* Backward jumps one call may take before it raises; 0 for no limit. */
     uint32_t budget;
-    fx_graph_trace_fn trace;
-    void *trace_context;
+    fx_graph_watch_fn watch;
+    void *watch_context;
 } fx_graph_options;
 
 /* Adds itself to the host as a runtime. The host is destroyed first: it
@@ -268,7 +313,7 @@ FX_GRAPH_API fx_scripting_status fx_graph_runtime_create(fx_scripting_host *host
 FX_GRAPH_API void fx_graph_runtime_destroy(fx_graph_runtime *runtime);
 /* Its id in the host. */
 FX_GRAPH_API uint32_t fx_graph_runtime_id(const fx_graph_runtime *runtime);
-FX_GRAPH_API void fx_graph_set_trace(fx_graph_runtime *runtime, fx_graph_trace_fn trace, void *context);
+FX_GRAPH_API void fx_graph_set_watch(fx_graph_runtime *runtime, fx_graph_watch_fn watch, void *context);
 FX_GRAPH_API void fx_graph_set_budget(fx_graph_runtime *runtime, uint32_t budget);
 
 /* A graph on an object: its variables at their initial values, and its
@@ -373,6 +418,64 @@ typedef void (*fx_graph_ended_fn)(void *context, fx_graph_outcome how, const voi
  * host. RAISED: the error is fx_scripting_take_error's. ended may be NULL. */
 FX_GRAPH_API fx_graph_outcome fx_graph_call(fx_graph_instance *instance, const fx_scripting_entry *entry, void *const *args, void *result,
                                             fx_graph_ended_fn ended, void *context);
+
+/* ------------------------------------------------------------------ watching
+ *
+ * An image compiled to be watched has marks in its code. One costs a jump
+ * until its instance is watched; then the runtime's watch is told of it, in
+ * the middle of the call, which goes on when the watch returns. A watch may
+ * so hold a game still at a node as long as it likes, and answer an editor
+ * meanwhile. It may read, call the engine and destroy instances, but unload
+ * and reload no graph. What it raises ends the call, with an error at the
+ * node.
+ */
+
+typedef enum fx_graph_mark_kind {
+    /* The node begins, and what it is given is ready: its inputs. */
+    FX_GRAPH_MARK_RAN = 0,
+    /* What the node gives is in its place: its outputs. */
+    FX_GRAPH_MARK_SEEN = 1,
+    /* The run goes along a wire. */
+    FX_GRAPH_MARK_TOOK = 2,
+} fx_graph_mark_kind;
+
+/* Good until the watch returns. */
+struct fx_graph_mark {
+    fx_graph_instance *instance;
+    /* The instance's. */
+    void *tag;
+    fx_scripting_module module;
+    fx_graph_mark_kind kind;
+    /* The node, or the wire by its place in the function's list of them. */
+    uint32_t number;
+    /* Where the call is. */
+    uint32_t function, pc;
+    /* How many of the graph's own calls the function is in. */
+    uint32_t depth;
+    /* How many values it shows. */
+    uint32_t values;
+    /* Where the call's values are: of two calls that both still run on a
+     * thread, the inner one's are higher. */
+    const uint8_t *frame;
+    /* The image's first socket it shows, and the VM's own. */
+    uint32_t socket;
+    const uint8_t *calls;
+};
+
+/* A function in the middle of a call. */
+typedef struct fx_graph_place {
+    uint32_t function, node;
+} fx_graph_place;
+
+/* Whether the watch is told of an instance: no, until this says so. Kept
+ * through a reload; one destroyed is told of no more, though its call runs on. */
+FX_GRAPH_API void fx_graph_instance_set_watched(fx_graph_instance *instance, bool watched);
+/* Value index of those a mark shows, from 0: its pin's name, and itself, to
+ * be read now. False past the last. */
+FX_GRAPH_API bool fx_graph_mark_value(const fx_graph_mark *mark, uint32_t index, fx_reflect_str *pin, fx_reflect_value *out);
+/* The graph's own calls a mark is in, the innermost first: 0 is the mark's
+ * function, mark->depth the one called from outside. False past that. */
+FX_GRAPH_API bool fx_graph_mark_place(const fx_graph_mark *mark, uint32_t up, fx_graph_place *out);
 
 /* The module's image as loaded: its header and sections; NULL if it has no
  * code or is no graph's. */

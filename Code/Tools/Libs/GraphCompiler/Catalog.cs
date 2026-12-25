@@ -48,7 +48,7 @@ public sealed class Catalog(ApiDescription api, GraphFile file)
     /// <summary>A node with no run pins, worked out where its value is wanted.</summary>
     public bool IsPure(Node n) => n.Kind switch
     {
-        "var.get" or "local.get" or "literal" or "self" or "convert" or "make" or "break" or "reroute" => true,
+        "var.get" or "local.get" or "literal" or "self" or "convert" or "make" or "break" or "reroute" or "component.get" or "component.has" => true,
         "call" => Api.Function(n.Member)?.Pure ?? false,
         _ => IsOperator(n.Kind),
     };
@@ -58,6 +58,7 @@ public sealed class Catalog(ApiDescription api, GraphFile file)
         "entry", "return", "var.get", "var.set", "local.get", "local.set", "literal", "self", "convert", "make", "break", "reroute",
         "flow.reroute", "flow.branch", "flow.sequence", "flow.while", "flow.for", "flow.wait", "flow.next_frame", "flow.wait_until",
         "call", "graph.call", "event.emit", "event.wait",
+        "component.get", "component.set", "component.has", "component.add", "component.remove",
         "logic.and", "logic.or", "logic.xor", "logic.not", .. Binary.Concat(Unary).Concat(["scale", "dot", "length"]).Select(o => "math." + o),
         .. Compares.Select(o => "compare." + o),
     ];
@@ -67,6 +68,12 @@ public sealed class Catalog(ApiDescription api, GraphFile file)
 
     /// <summary>Math, a comparison or logic: a node an editor may draw as its symbol alone.</summary>
     public static bool IsOperator(string kind) => IsKnown(kind) && (kind.StartsWith("math.") || kind.StartsWith("compare.") || kind.StartsWith("logic."));
+
+    /// <summary>The input of a component's node that says whose it is: what no wire feeds is the thing the graph is on.</summary>
+    public const string Of = "of";
+
+    /// <summary>Whether an input no wire feeds is the thing the graph is on, whatever value is set on it.</summary>
+    public static bool IsSelfUnlessWired(Node n, string pin) => pin == Of && n.Kind.StartsWith("component.");
 
     /// <summary>The node's pins, inputs and outputs, in the order it shows them; none for a kind it does not know.</summary>
     public List<Pin> Pins(Function f, Node n)
@@ -156,6 +163,18 @@ public sealed class Catalog(ApiDescription api, GraphFile file)
                 p.AddRange([Pin.RunIn(), Pin.In("seconds", Api.Float), Pin.RunOut("came"), Pin.RunOut("late")]);
                 if (Api.Events.TryGetValue(n.Member, out var awaited) && awaited.Payload.Length > 0) p.Add(Pin.Out("payload", awaited.Payload));
                 break;
+            case "component.get":
+                p.AddRange([Pin.In(Of, Api.Handle), Pin.Out("value", FieldType(n))]);
+                break;
+            case "component.set":
+                p.AddRange([Pin.RunIn(), Pin.In(Of, Api.Handle), Pin.In("value", FieldType(n)), Pin.RunOut(), Pin.Out("value", FieldType(n))]);
+                break;
+            case "component.has":
+                p.AddRange([Pin.In(Of, Api.Handle), Pin.Out("value", Api.Bool)]);
+                break;
+            case "component.add" or "component.remove":
+                p.AddRange([Pin.RunIn(), Pin.In(Of, Api.Handle), Pin.RunOut()]);
+                break;
             default:
                 if (!IsOperator(n.Kind)) break;
                 t = OutputType(f, new(n.Id, "value"));
@@ -195,6 +214,8 @@ public sealed class Catalog(ApiDescription api, GraphFile file)
             "flow.branch" => "Branch", "flow.sequence" => "Sequence", "flow.while" => "While", "flow.for" => "For", "flow.wait" => "Wait",
             "flow.next_frame" => "Next frame", "flow.wait_until" => "Wait until", "event.wait" => "Wait for " + n.Member,
             "call" or "graph.call" => n.Member, "event.emit" => "Emit " + n.Member,
+            "component.get" => n.Member, "component.set" => "Set " + n.Member, "component.has" => "Has " + n.Member,
+            "component.add" => "Add " + n.Member, "component.remove" => "Take off " + n.Member,
             _ => Symbols.TryGetValue(op, out var s) ? s : char.ToUpperInvariant(op[0]) + op[1..],
         };
     }
@@ -206,6 +227,7 @@ public sealed class Catalog(ApiDescription api, GraphFile file)
         "var.get" or "var.set" or "local.get" or "local.set" or "self" => "Variable",
         "literal" or "convert" or "make" or "break" => "Value",
         "call" or "graph.call" or "event.emit" or "event.wait" => "Call",
+        _ when kind.StartsWith("component.") => "Component",
         _ => kind.StartsWith("flow.") ? "Flow" : kind.StartsWith("math.") ? "Math" : kind.StartsWith("compare.") || kind.StartsWith("logic.") ? "Logic" : "Other",
     };
 
@@ -237,6 +259,18 @@ public sealed class Catalog(ApiDescription api, GraphFile file)
             yield return new("Variable", "Set " + v.Name, "local.set", v.Name, Doc: v.Doc);
         }
         foreach (var fn in Api.AllFunctions()) yield return new(fn.Class.Length > 0 ? fn.Class : "Engine", fn.Name, "call", fn.Name, Doc: fn.Doc);
+        foreach (var c in Api.Components.Values)
+        {
+            foreach (var field in Api.FieldsOf(c))
+            {
+                string name = c.Name + "." + field.Path;
+                yield return new(c.Name, name, "component.get", name);
+                if (field.CanSet) yield return new(c.Name, "Set " + name, "component.set", name);
+            }
+            yield return new(c.Name, "Has " + c.Name, "component.has", c.Name, Doc: c.Doc);
+            yield return new(c.Name, "Add " + c.Name, "component.add", c.Name, Doc: c.Doc);
+            yield return new(c.Name, "Take off " + c.Name, "component.remove", c.Name, Doc: c.Doc);
+        }
         foreach (var g in File.Functions.Where(g => g.Kind == FunctionKind.Function)) yield return new("Graph", g.Name, "graph.call", g.Name, Doc: g.Doc);
         foreach (var e in Api.Events.Values)
         {
@@ -269,6 +303,8 @@ public sealed class Catalog(ApiDescription api, GraphFile file)
     }
 
     public static int SequenceCount(Node n) => int.TryParse(n.Member, out int c) ? Math.Clamp(c, 1, 16) : 2;
+
+    string FieldType(Node n) => Api.Field(n.Member)?.Type ?? "";
 
     string StoreType(Function f, Node n) =>
         (n.Kind.StartsWith("var.") ? File.Variable(n.Member) : f.Locals.Find(l => l.Name == n.Member))?.Type ?? "";

@@ -707,7 +707,7 @@ sealed unsafe partial class SoundTests(World world)
         var f = Hook(g, out var last);
         f.Link(Node(f, "self"), "value", Next(f, ref last, "var.set", "who"), "value");
         var on = world.Run(g);
-        Check(World.Get<ulong>(on, "who") == 7, "itself");
+        Check(World.Get<ulong>(on, "who") == World.Own, "itself");
         on.Dispose();
     }
 
@@ -800,13 +800,20 @@ sealed unsafe partial class SoundTests(World world)
     void GraphsAtRandomTest()
     {
         const int Graphs = 3000;
-        int compiled = 0, wentOn = 0;
+        int compiled = 0, wentOn = 0, told = 0;
+        void Read(GraphMark mark)
+        {
+            told++;
+            for (int i = 0; i < mark.Count; i++)
+                if (mark.Value(i) is var value && !mark.Pin(i).IsEmpty) ReadAll(value.Type, value.Address);
+        }
+        world.Vm.Marked += Read;
         world.Vm.Budget = 500;   // Many of them have loops without an end.
         for (int seed = 0; seed < Graphs; seed++)
         {
             var g = AtRandom(new Random(seed));
             CompileResult result;
-            try { result = GraphCompiler.Compile(g, world.Api, trace: seed % 2 == 0); }
+            try { result = GraphCompiler.Compile(g, world.Api, watched: seed % 2 == 0); }
             catch (Exception e) { throw new Exception($"graph {seed}: {e}"); }
             Check(result.Image != null == (result.Problems.Count == 0), "an image or a problem");
             if (result.Image == null) continue;
@@ -814,7 +821,9 @@ sealed unsafe partial class SoundTests(World world)
             ulong module;
             try { module = world.Load(result.Image); }
             catch (Exception e) { throw new Exception($"graph {seed}: {e.Message}"); }
-            var on = world.Vm.CreateInstance(module, 7);
+            var on = world.Vm.CreateInstance(module, World.Own);
+            on.Watched = true;
+            World.LampOf(World.Own, seed % 3 != 0);
             int answer;
             for (int i = 0; i < 2; i++)
             {
@@ -837,7 +846,9 @@ sealed unsafe partial class SoundTests(World world)
             Check(world.Vm.Waiting == 0, "its waits go with it");
             world.Host.Unload(module);
         }
+        world.Vm.Marked -= Read;
         Check(wentOn > Graphs / 10, $"enough of them wait: {wentOn}");
+        Check(told > Graphs, $"enough of them are told: {told}");
         world.Vm.Budget = World.Budget;
         Check(compiled > Graphs / 10, $"enough of them compile: {compiled} of {Graphs}");
     }
