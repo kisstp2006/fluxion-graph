@@ -153,8 +153,9 @@ The classes of a game's own scripts are described with `"script": true` and thei
 another is wired. An event with `"send": "function"` can be sent to one thing. Lists are
 types the engine holds, named by `"lists": [ { "type": "FloatList", "item": "float" } ]`
 and worked with by functions called after the type: `FloatList.count`, `.at`, `.add`,
-`.remove`, `.has`, and for *For each* `.taken` and `.done`, a copy taken as the loop starts
-and given back as it ends.
+`.remove`, `.has`, for *For each* `.taken` and `.done`, a copy taken as the loop starts and
+given back as it ends, and `.fill(list, from)`: a variable that is set keeps its own list,
+which then holds what the other does.
 
 Some nodes have more set on them than their inputs, which the row's `settings`
 name: the number of ways of a *Sequence*, *One after another* or *At random* is
