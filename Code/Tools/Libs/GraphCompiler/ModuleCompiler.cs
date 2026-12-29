@@ -107,7 +107,7 @@ sealed class Module(Catalog catalog, bool watched)
     public static string Signature(IEnumerable<string> types, string result) => string.Join(",", types) + ":" + result;
 
     /// <summary>A value of t as JSON gives it, laid out as t is: a number, a bool, an enum's name, an array or object of a
-    /// record's fields. Text is left zero, and added to <paramref name="texts"/> with where it goes.</summary>
+    /// record's fields, a UUID's text for a record of its bytes. Text is left zero, and added to <paramref name="texts"/> with where it goes.</summary>
     public byte[] Bytes(TypeInfo t, JsonNode? v, List<(int At, string Text)> texts, uint node = 0)
     {
         var b = new byte[t.Size];
@@ -143,6 +143,7 @@ sealed class Module(Catalog catalog, bool watched)
                         Write(b.Slice(fl.Offset, ft.Size), at + fl.Offset, ft, x, texts, node);
                     }
                     break;
+                case TypeKind.Record when t.Size == UuidSize && v.GetValueKind() == JsonValueKind.String: Uuid(v.GetValue<string>()).TryWriteBytes(b, bigEndian: true, out _); break;
                 // Nothing, as an editor may write it for what has no value in a file: a handle's or a list's.
                 default:
                     if (v is not (JsonArray { Count: 0 } or JsonObject { Count: 0 }) && (v.GetValueKind() != JsonValueKind.Number || Number(v) != 0)) throw new FormatException();
@@ -158,6 +159,11 @@ sealed class Module(Catalog catalog, bool watched)
             throw new CompileError(node, $"{Shown(v)} does not fit a {t.Name}");
         }
     }
+
+    const int UuidSize = 16;
+
+    /// <summary>The UUID of a text, which may have a scheme before it, as "uid://", or be empty for none.</summary>
+    static Guid Uuid(string text) => text.Length == 0 ? default : Guid.Parse(text[(text.LastIndexOf('/') + 1)..]);
 
     /// <summary>A number or an enum's name as a whole number of t's size: one that no such number holds overflows. An
     /// unsigned one may be written as the negative number of the same bits. A fraction is cut off.</summary>

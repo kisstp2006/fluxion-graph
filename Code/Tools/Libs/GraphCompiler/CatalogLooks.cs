@@ -59,6 +59,8 @@ public sealed record SocketLook(string Name, string Title, string Type, bool IsR
 {
     /// <summary>For a handle to an asset, the asset's kind, as "sound".</summary>
     public string Kind { get; init; } = "";
+    /// <summary>For the id of a file, the endings such a file may have, as "wav"; none where any will do.</summary>
+    public IReadOnlyList<string> Endings { get; init; } = [];
     /// <summary>What an input is while nothing is wired to it or set on it.</summary>
     public JsonNode? Default { get; init; }
     /// <summary>The values there are to choose from, as they are written in the file: an enum's names.</summary>
@@ -193,13 +195,13 @@ public sealed partial class Catalog
             {
                 int place = 0;
                 foreach (var (name, type) in SocketsOf(f, n, s))
-                    looks.Add(LookOf(n, mark, name, TitleOf(f, n, s, name, ++place), type, isRun, output, s.Each == SocketsFor.Names) with { Kind = KindOf(n, s, name) });
+                    looks.Add(LookOf(n, mark, name, TitleOf(f, n, s, name, ++place), type, isRun, output, s.Each == SocketsFor.Names) with { Kind = KindOf(n, s, name), Endings = ParamOf(n, s, name).Endings ?? [] });
                 continue;
             }
             string own = isRun ? "" : TypeOf(f, n, s);
             if (own.Length == 0 && s.IsOptional) continue;
             string title = s.Title.Replace("{member}", MemberInWords(row, n.Member)).Replace("{field}", FieldInWords(row, n.Member)).Replace("{type}", TypeInWords(n.Type));
-            looks.Add(LookOf(n, mark, s.Name, title, own, isRun, output, false) with { Doc = s.Doc, Kind = s.Type == SocketType.Member ? KindOf(row, n.Member) : "" });
+            looks.Add(LookOf(n, mark, s.Name, title, own, isRun, output, false) with { Doc = s.Doc, Kind = s.Type == SocketType.Member ? KindOf(row, n.Member) : "", Endings = s.Type == SocketType.Member ? EndingsOf(row, n.Member) : [] });
         }
         return looks;
     }
@@ -248,8 +250,10 @@ public sealed partial class Catalog
     };
 
     /// <summary>The kind of asset a parameter is a handle of, and the field a node names.</summary>
-    string KindOf(Node n, NodeSocket s, string name) =>
-        s.Each == SocketsFor.Parameters && n.Kind == "call" && Api.Function(n.Member) is { } fn ? fn.Params.Find(p => p.Name == name).Kind ?? "" : "";
+    string KindOf(Node n, NodeSocket s, string name) => ParamOf(n, s, name).Kind ?? "";
+
+    ParamInfo ParamOf(Node n, NodeSocket s, string name) =>
+        s.Each == SocketsFor.Parameters && n.Kind == "call" && Api.Function(n.Member) is { } fn ? fn.Params.Find(p => p.Name == name) : default;
 
     string KindOf(NodeKind row, string member) => row.For switch
     {
@@ -257,6 +261,13 @@ public sealed partial class Catalog
         OfferedFor.ScriptFields or OfferedFor.ScriptFieldsToSet => Api.FieldOfScript(member)?.Kind,
         _ => null,
     } ?? "";
+
+    IReadOnlyList<string> EndingsOf(NodeKind row, string member) => row.For switch
+    {
+        OfferedFor.Fields or OfferedFor.FieldsToSet => Api.Field(member)?.Endings,
+        OfferedFor.ScriptFields or OfferedFor.ScriptFieldsToSet => Api.FieldOfScript(member)?.Endings,
+        _ => null,
+    } ?? [];
 
     // ------------------------------------------------------------------ what is told of what it names
 
