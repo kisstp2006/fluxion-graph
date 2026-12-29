@@ -3,8 +3,9 @@
  * The runtime: images loaded and checked, instances and their event
  * handlers. The interpreter is in fluxion_graph_vm.inl, what it does with
  * components in fluxion_graph_components.inl, sines, text and chance in
- * fluxion_graph_values.inl, what it tells who watches in
- * fluxion_graph_watch.inl, the calls that wait in fluxion_graph_waits.inl.
+ * fluxion_graph_values.inl, what it tells who watches and what it counts for
+ * them in fluxion_graph_watch.inl, where that goes in fluxion_graph_seen.inl,
+ * the calls that wait in fluxion_graph_waits.inl.
  */
 #include "fluxion_graph.h"
 
@@ -120,6 +121,15 @@ typedef struct text_span {
     uint32_t first, count;
 } text_span;
 
+/* A socket's value in its frame, and the text in it. */
+typedef struct socket_place {
+    uint32_t offset, size;
+    text_span texts;
+    /* It holds a list or a map: its bytes lead to what is another's. Or it is 4
+     * bytes and no more, as most values are. */
+    bool lists, is_number;
+} socket_place;
+
 struct unit {
     fx_graph_runtime *rt;
     /* No other unit of the process has it, nor had: the upper half of its
@@ -148,6 +158,12 @@ struct unit {
     uint32_t *texts;
     uint32_t text_count, text_capacity;
     text_span *fn_texts, *var_texts;
+    /* What the marks are, once somebody asks: in the code's order, and the
+     * place of each in that order by the word it stands at. */
+    fx_graph_mark_info *marks;
+    uint32_t *mark_at;
+    uint32_t mark_count;
+    socket_place *sockets_at;
     /* Calls that waited in the code before, ended when this took its place. */
     size_t cut;
     char *path;
@@ -169,20 +185,23 @@ struct fx_graph_instance {
     uint64_t self;
     /* In the runtime's list: the one made next, and the one made before it. */
     fx_graph_instance *prev, *next;
-    fx_graph_runtime *rt;
-    fx_scripting_module module;
-    void *tag;
     /* NULL once it is destroyed: while a graph runs, which may be its own, it
      * is freed later. */
     fx_graph_clock *clock;
+    void *tag;
+    /* Its marks come to something: the watch is told of each, or they are
+     * counted in seen. */
+    bool watched, told;
+    const fx_graph_seen *seen;
+    fx_graph_runtime *rt;
+    fx_scripting_module module;
     /* Its calls that wait, the newest first. */
     fiber *waits;
     listener *listeners;
     fx_scripting_subscription *subs;
     uint32_t sub_count;
-    /* Its marks are told. */
-    bool watched;
 };
+
 
 typedef struct text_chunk text_chunk;
 
@@ -407,7 +426,11 @@ static bool is_of_before(const vm_stack *st, const uint8_t *frame, const uint32_
 /* The text an outermost call is given, copied before the text of the calls
  * before it goes: it may be what one of them gave. */
 static FX_NOINLINE bool keep_arguments(vm_stack *st, uint8_t *frame, const uint32_t *places, uint32_t count) {
-    if (st->used | st->held_count && !is_of_before(st, frame, places, count)) forget_text(st);
+    if (!(st->used | st->held_count)) return keep_texts(st, frame, places, count, 0);
+    if (!is_of_before(st, frame, places, count)) {
+        forget_text(st);
+        return keep_texts(st, frame, places, count, 0);
+    }
     if (st->used) {
         if (!grow((void **)&st->held, &st->held_capacity, st->held_count, sizeof *st->held)) return false;
         st->held[st->held_count++] = st->fill;
@@ -581,6 +604,9 @@ static FX_ALWAYS_INLINE fx_graph_outcome run(unit *u, fx_graph_instance *inst, u
 # define FETCH(p) ((void)(p))
 #endif
 
+/* What a call needs of an instance, which may lie on two lines of the cache. */
+#define FETCH_INSTANCE(inst) (FETCH(inst), FETCH(&(inst)->tag))
+
 /* A host with thousands of things calls them mostly in the order they were
  * made. While it does, what the next calls need is on its way from memory as
  * this one runs: the variables of the next, and the instance after it. */
@@ -590,10 +616,7 @@ static FX_ALWAYS_INLINE void fetch_ahead(const fx_graph_instance *inst) {
     stack.following = next;
     if (!in_order || !next) return;
     FETCH(next->memory);
-    if (next->prev) {
-        FETCH(next->prev);
-        FETCH(&next->prev->prev);
-    }
+    if (next->prev) FETCH_INSTANCE(next->prev);
 }
 
 /* Whether inst has the code an entry's context is of; raised if not. */
@@ -609,6 +632,28 @@ static void call_entry(void *context, void *instance, void *const *args, void *r
     if (FX_UNLIKELY(!fits_instance(context, inst))) return;
     fetch_ahead(inst);
     run(inst->u, inst, (uint32_t)((uintptr_t)context & FUNCTION_MASK), args, result);
+}
+
+size_t fx_graph_call_each(fx_graph_instance *const *instances, size_t count, const fx_scripting_entry *entry, void *const *args,
+                          const uint64_t *changes, fx_graph_outcome *how) {
+    *how = FX_GRAPH_RETURNED;
+    if (!entry || entry->call != call_entry) {
+        fx_scripting_raise(FX_GRAPH_ERROR_INSTANCE, S("a call of no graph's function"));
+        *how = FX_GRAPH_RAISED;
+        return count;
+    }
+    const uint32_t function = (uint32_t)((uintptr_t)entry->context & FUNCTION_MASK);
+    const uint64_t was = changes ? *changes : 0;
+    for (size_t i = 0; i < count; i++) {
+        /* What those next need is on its way from memory while this one runs. */
+        if (i + 2 < count && instances[i + 2]) FETCH(instances[i + 2]->memory);
+        if (i + 5 < count && instances[i + 5]) FETCH_INSTANCE(instances[i + 5]);
+        fx_graph_instance *inst = instances[i];
+        if (FX_UNLIKELY(!inst || !inst->clock)) continue;
+        *how = FX_LIKELY(fits_instance(entry->context, inst)) ? run(inst->u, inst, function, args, NULL) : FX_GRAPH_RAISED;
+        if (FX_UNLIKELY(*how != FX_GRAPH_RETURNED || (changes && *changes != was))) return i + 1;
+    }
+    return count;
 }
 
 static void on_event(void *context, uint32_t event, const void *payload) {
@@ -1030,6 +1075,9 @@ static void free_unit(unit *u) {
     free(u->texts);
     free(u->fn_texts);
     free(u->var_texts);
+    free(u->marks);
+    free(u->mark_at);
+    free(u->sockets_at);
     free(u->path);
     free(u);
 }
@@ -1153,6 +1201,7 @@ static void rt_unload(void *context, void *unit_) {
     fiber *cut = NULL;
     for (fx_graph_instance *inst = rt->instances; inst; inst = inst->next)
         if (inst->u == u) {
+            look_away(inst);
             cut = cut_off(inst, cut);
             inst->sub_count = 0;
             unsubscribe_all(inst);
@@ -1256,6 +1305,7 @@ static void rt_migrate(void *context, void *old_unit, void *new_unit) {
     size_t before = rt->waiting;
     for (fx_graph_instance *inst = rt->instances; inst; inst = inst->next) {
         if (inst->u != old) continue;
+        look_away(inst);
         cut = cut_off(inst, cut);
         inst->sub_count = 0;
         uint8_t *m = variables_for(u, old, inst->memory);
@@ -1360,6 +1410,7 @@ fx_scripting_status fx_graph_runtime_create(fx_scripting_host *host, const fx_gr
 
 void fx_graph_runtime_destroy(fx_graph_runtime *rt) {
     if (!rt) return;
+
     while (rt->instances) fx_graph_instance_destroy(rt->instances);
     free_gone(rt);
     while (rt->clocks) fx_graph_clock_destroy(rt->clocks);
@@ -1430,6 +1481,7 @@ void fx_graph_instance_destroy(fx_graph_instance *inst) {
     fx_graph_runtime *rt = inst->rt;
     fiber *cut = cut_off(inst, NULL);
     unsubscribe_all(inst);
+    look_away(inst);
     if (inst->prev) inst->prev->next = inst->next;
     else rt->instances = inst->next;
     if (inst->next) inst->next->prev = inst->prev;
@@ -1448,10 +1500,16 @@ void fx_graph_instance_destroy(fx_graph_instance *inst) {
 fx_scripting_module fx_graph_instance_module(const fx_graph_instance *inst) { return inst->module; }
 void *fx_graph_instance_memory(const fx_graph_instance *inst) { return inst->memory; }
 void fx_graph_instance_set_tag(fx_graph_instance *inst, void *tag) {
+    const fx_graph_seen *seen = inst->seen;
+    look_away(inst);
     inst->tag = tag;
+    if (seen) inst->seen = seen, inst->watched = true;
     for (fiber *w = inst->waits; w; w = w->next) inst->clock->line[w->place].tag = tag;
 }
-void fx_graph_instance_set_watched(fx_graph_instance *inst, bool watched) { inst->watched = watched; }
+void fx_graph_instance_set_watched(fx_graph_instance *inst, bool watched) {
+    inst->told = watched;
+    inst->watched = watched || inst->seen;
+}
 
 /* A variable of the instance's by name; FX_GRAPH_NONE if there is none. */
 static uint32_t variable_named(const fx_graph_instance *inst, const char *name, size_t len) {
@@ -1513,6 +1571,8 @@ static const char *const op_names[] = {
 
 const char *fx_graph_op_name(uint32_t op) { return op < FX_GRAPH_OP_COUNT ? op_names[op] : NULL; }
 uint32_t fx_graph_op_operands(uint32_t op) { return op < FX_GRAPH_OP_COUNT ? operand_count[op] : 0; }
+
+#include "fluxion_graph_seen.inl"
 
 const fx_graph_header *fx_graph_module_image(const fx_graph_runtime *rt, fx_scripting_module module) {
     const unit *u = unit_of(rt, module);

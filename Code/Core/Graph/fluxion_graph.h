@@ -12,7 +12,9 @@
  *                 instruction checked once - runs their hooks and event
  *                 handlers, and resumes those that wait.
  *   a watch       told what runs, node by node and wire by wire, with the
- *                 values there, on the instances an editor looks at.
+ *                 values there, on the instances an editor looks at; or only
+ *                 where a call is to stand still, the rest counted and copied
+ *                 into the host's memory.
  *   a clock       the time the waits of some instances are counted by: a
  *                 host with several worlds gives each its own.
  *   said          told what graphs say: messages of their own, to pass on
@@ -562,6 +564,25 @@ typedef void (*fx_graph_ended_fn)(void *context, fx_graph_outcome how, const voi
 FX_GRAPH_API fx_graph_outcome fx_graph_call(fx_graph_instance *instance, const fx_scripting_entry *entry, void *const *args, void *result,
                                             fx_graph_ended_fn ended, void *context);
 
+/* The entry called on many instances of its module, one after another with the
+ * same arguments, for one step from the host into this. The list is the
+ * host's: a slot is read just before its turn, so that whoever is not to be
+ * called any more is taken out of it (NULL) in the middle, and stays where it
+ * is until this returns. One destroyed by a call before it has no turn, whether
+ * it was taken out or not - but before the host goes on with the rest it takes
+ * out who is gone; one made meanwhile is not in the list.
+ *
+ * It gives how many slots it is done with. That is all of them, or up to a
+ * call that did not just return, which how tells: the host does what is to be
+ * done - takes the error (RAISED), asks for the entry anew (CANCELLED) - and
+ * goes on behind it.
+ *
+ * changes: a number of the host's, or NULL. Behind a call that made it another
+ * one it stops as well, and how says RETURNED: for a host that has to see anew
+ * who may run, when something was switched off or taken away. */
+FX_GRAPH_API size_t fx_graph_call_each(fx_graph_instance *const *instances, size_t count, const fx_scripting_entry *entry,
+                                       void *const *args, const uint64_t *changes, fx_graph_outcome *how);
+
 /* ------------------------------------------------------------------ watching
  *
  * An image compiled to be watched has marks in its code. One costs a jump
@@ -619,6 +640,95 @@ FX_GRAPH_API bool fx_graph_mark_value(const fx_graph_mark *mark, uint32_t index,
 /* The graph's own calls a mark is in, the innermost first: 0 is the mark's
  * function, mark->depth the one called from outside. False past that. */
 FX_GRAPH_API bool fx_graph_mark_place(const fx_graph_mark *mark, uint32_t up, fx_graph_place *out);
+
+/* What is seen of an instance without a call of the watch for each mark: for
+ * an editor that shows many of them a few times a second. The VM counts and
+ * copies by itself, into memory of the host's; a mark costs some nanoseconds
+ * then. The host reads it whenever no graph runs, or in a call of its own that
+ * a graph makes. */
+
+/* A mark in a module's code, by its place in the list of them. What the
+ * compiler writes twice has two that say the same. */
+typedef struct fx_graph_mark_info {
+    uint32_t function;
+    /* An fx_graph_mark_kind, and the node or the wire, as in fx_graph_mark. */
+    uint32_t kind, number;
+    /* The image's first socket it shows, and how many. */
+    uint32_t socket, values;
+} fx_graph_mark_info;
+
+/* The module's marks in the order of its functions and their code, good until
+ * its next reload; NULL if it has none. */
+FX_GRAPH_API const fx_graph_mark_info *fx_graph_module_marks(const fx_graph_runtime *runtime, fx_scripting_module module, size_t *count);
+
+/* A socket of the module's image, for who makes room for its values: its pin's
+ * name and its type. False past the last. */
+FX_GRAPH_API bool fx_graph_module_socket(const fx_graph_runtime *runtime, fx_scripting_module module, uint32_t socket, fx_reflect_str *pin,
+                                         const fx_reflect_type **type);
+
+/* In fx_graph_seen_value's is. A value came since the host took this back. */
+#define FX_GRAPH_SEEN 1u
+/* And not all of it had room, or it holds a list. */
+#define FX_GRAPH_SEEN_CUT 2u
+
+/* The last value of a socket.
+ *
+ * It is laid out as its type is, and good until the socket is come to again.
+ * Text in it is copied as well, for it goes with its call: behind the value's
+ * own bytes, as much as there is room for up to a whole letter, and the
+ * copy's text leads there. A handle is the number it was: whether its thing
+ * still is, the engine says. A list or a map is its owner's, who may let go of
+ * it: a value that is one or holds one is all zero, and cut. A value with less
+ * room than its own bytes has as many as go in, or zeros if it holds text. */
+typedef struct fx_graph_seen_value {
+    /* The host's to say: where it goes, on a boundary its type wants (16 is
+     * one for all), and how many bytes there are. 0: nobody asks for it. */
+    void *at;
+    uint32_t room;
+    /* FX_GRAPH_SEEN and FX_GRAPH_SEEN_CUT; the host's to set to 0. */
+    uint32_t is;
+    /* The call it is of: its function's, as numbered there. */
+    uint32_t call;
+} fx_graph_seen_value;
+
+/* Whose call of a function was seen last. */
+typedef struct fx_graph_seen_function {
+    /* The instance's tag; NULL again once the instance is destroyed or not
+     * seen any more. */
+    void *tag;
+    /* As in fx_graph_mark. */
+    const uint8_t *frame;
+    /* Counted on when another call of it comes to a mark: the values with the
+     * same number are of this one. Two calls on one instance that wait in turn
+     * are taken for one. */
+    uint32_t call;
+} fx_graph_seen_function;
+
+/* Where it goes: the host's memory, for one instance or for several of a
+ * module, there until they are let go of. What is NULL nobody asks for; what
+ * is not has as many places as the module's image has marks, sockets and
+ * functions. */
+typedef struct fx_graph_seen {
+    uint32_t mark_count, socket_count, function_count;
+    /* How often each mark was come to: counted on, the host's to set to 0. */
+    uint32_t *times;
+    fx_graph_seen_value *values;
+    fx_graph_seen_function *functions;
+    /* The marks the watch is told of, not 0 where it is: the nodes to stand
+     * still at. The mark's own values are in their places by then. */
+    const uint8_t *stops;
+    /* It is told of every mark: for a step from node to node. */
+    bool step;
+} fx_graph_seen;
+
+/* What is seen of an instance goes there from now on, NULL for nowhere; the
+ * host may do so in the middle of the instance's call. It ends by itself when
+ * the instance is destroyed or its module reloaded or unloaded: the new code's
+ * marks are others. FX_SCRIPTING_INVALID_ARGUMENT: places for another graph.
+ * fx_graph_instance_set_watched is beside it: who asks so is told each mark. */
+FX_GRAPH_API fx_scripting_status fx_graph_instance_set_seen(fx_graph_instance *instance, const fx_graph_seen *seen);
+/* No instance writes there any more: the memory is the host's alone. */
+FX_GRAPH_API void fx_graph_seen_end(fx_graph_runtime *runtime, const fx_graph_seen *seen);
 
 /* The module's image as loaded: its header and sections; NULL if it has no
  * code or is no graph's. */

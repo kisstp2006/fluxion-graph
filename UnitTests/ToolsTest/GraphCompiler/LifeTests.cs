@@ -28,7 +28,7 @@ sealed unsafe class LifeTests : IDisposable
         Action<LifeTests>[] tests =
         [
             t => t.DisposedInstanceTest(), t => t.DisposedClockTest(), t => t.DisposedRuntimeTest(), t => t.DisposedWhileItWaitsTest(),
-            t => t.ClockOfAnotherTest(), t => t.ErrorTest(), t => t.SmallerResultTest(), t => t.WithoutEndTest(),
+            t => t.ClockOfAnotherTest(), t => t.SeenToTheEndTest(), t => t.ErrorTest(), t => t.SmallerResultTest(), t => t.WithoutEndTest(),
         ];
         foreach (var test in tests)
         {
@@ -177,6 +177,30 @@ sealed unsafe class LifeTests : IDisposable
         Throws<ArgumentException>("another runtime's clock", () => vm.CreateInstance(module, 0, clock));
         Throws<ArgumentException>("another runtime's own", () => vm.CreateInstance(module, 0, other.vm.Clock));
         vm.CreateInstance(module, 0, vm.Clock).Dispose();
+    }
+
+    /// <summary>What is seen is of one runtime, and gone with it: also when who hears that a call was cancelled lets go of
+    /// what another one writes to.</summary>
+    void SeenToTheEndTest()
+    {
+        using var other = new LifeTests();
+        using var far = new GraphSeen(other.vm, other.module);
+        GraphSeen both = new(vm, module), kept = new(vm, module);
+        int told = 0;
+        for (int i = 0; i < 2; i++)
+        {
+            var on = vm.CreateInstance(module);
+            Throws<ArgumentException>("what is seen of another runtime", () => on.See(far));
+            on.See(both);
+            Check(Call(on, "wait", (_, _) => { told++; both.Dispose(); }) == GraphOutcome.Waits, "it waits");
+        }
+        vm.CreateInstance(module).See(kept);
+        host.Dispose();
+        vm.Dispose();
+        Check(told == 2, "both are told");
+
+        Throws<ObjectDisposedException>("its counts", () => _ = kept.Times.Length);
+        kept.Dispose();
     }
 
     /// <summary>The error comes with the outcome, and none is left for a call that has nothing to do with it.</summary>

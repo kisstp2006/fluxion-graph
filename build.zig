@@ -42,7 +42,7 @@ pub fn build(b: *std.Build) void {
     // zig build test: the C API from C.
     const libs = std.mem.concat(b.allocator, *std.Build.Step.Compile, &.{ &.{static}, deps }) catch @panic("out of memory");
     const test_step = b.step("test", "Run the C API tests");
-    for ([_][]const u8{ "native_c", "waits", "components", "marks", "messages", "moved", "values", "nested", "refused", "texts" }) |c_test| {
+    for ([_][]const u8{ "native_c", "waits", "components", "marks", "messages", "moved", "values", "nested", "refused", "texts", "each", "seen" }) |c_test| {
         const c_program = program(b, target, optimize, b.fmt("fluxion-graph-{s}-tests", .{c_test}), b.fmt("{s}{s}.c", .{ test_dir, c_test }), libs);
         // What a thread has where nobody asks for more: graphs in one another must not end it.
         c_program.stack_size = 1 << 20;

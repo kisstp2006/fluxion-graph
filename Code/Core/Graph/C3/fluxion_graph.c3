@@ -163,6 +163,64 @@ struct Place
 	uint function, node;
 }
 
+<*
+ A mark in a module's code, by its place in the list of them: what Mark
+ tells of it each time.
+*>
+struct MarkInfo
+{
+	uint function;
+	CInt kind;
+	uint number;
+	// The image's first socket it shows, and how many.
+	uint socket, values;
+}
+
+<*
+ In a SeenValue's state: a value came since the host set it to 0; not all of
+ it had room, or it holds a list.
+*>
+const uint SEEN = 1;
+const uint SEEN_CUT = 2;
+
+<*
+ The last value of a socket, copied to at with its text behind it, as much as
+ room holds; nobody asks for one with a room of 0.
+*>
+struct SeenValue
+{
+	void* at;
+	uint room;
+	uint state;
+	uint call;
+}
+
+<*
+ Whose call of a function was seen last, and its number: the values with the
+ same are of it.
+*>
+struct SeenFunction
+{
+	void* tag;
+	char* frame;
+	uint call;
+}
+
+<*
+ Where what is seen of instances goes: the host's memory, with as many places
+ as the image has marks, sockets and functions, or null. The watch is told of
+ the marks whose stop is not 0, and of all with step.
+*>
+struct Seen
+{
+	uint mark_count, socket_count, function_count;
+	uint* times;
+	SeenValue* values;
+	SeenFunction* functions;
+	char* stops;
+	bool step;
+}
+
 struct Options
 {
 	ZString name;
@@ -202,6 +260,11 @@ extern fn void fx_graph_instance_set_tag(Instance instance, void* tag);
 extern fn usz fx_graph_instance_hear(Instance instance, uint event, void* payload);
 extern fn bool fx_graph_module_hears(Runtime runtime, ulong mod, uint import_index);
 extern fn CInt fx_graph_call(Instance instance, Entry* entry, void** args, void* result, EndedFn ended, void* context);
+extern fn usz fx_graph_call_each(Instance* instances, usz count, Entry* entry, void** args, ulong* changes, CInt* how);
+extern fn MarkInfo* fx_graph_module_marks(Runtime runtime, ulong mod, usz* count);
+extern fn bool fx_graph_module_socket(Runtime runtime, ulong mod, uint socket, Str* pin, Type* type);
+extern fn CInt fx_graph_instance_set_seen(Instance instance, Seen* seen);
+extern fn void fx_graph_seen_end(Runtime runtime, Seen* seen);
 extern fn ulong fx_graph_instance_module(Instance instance);
 extern fn void* fx_graph_instance_memory(Instance instance);
 extern fn bool fx_graph_instance_variable(Instance instance, char* name, usz len, Value* out);
@@ -313,6 +376,35 @@ fn Instance? Runtime.instance(self, ulong mod, ulong self_value = 0, Clock clock
 
 fn Header* Runtime.image(self, ulong mod) => fx_graph_module_image(self, mod);
 
+<*
+ An entry called on many instances of its module, one after another with the
+ same arguments; a null one is passed over. It gives how many it is done with:
+ all, or up to a call that did not just return, as how says, or behind which
+ the number changes points at is another.
+*>
+fn usz Runtime.call_each(self, Instance[] instances, Entry* entry, void** args, CInt* how, ulong* changes = null)
+	=> fx_graph_call_each(instances.ptr, instances.len, entry, args, changes, how);
+
+<*
+ The marks of a module's code, good until its next reload.
+*>
+fn MarkInfo[] Runtime.marks(self, ulong mod)
+{
+	usz count;
+	MarkInfo* first = fx_graph_module_marks(self, mod, &count);
+	return first[:count];
+}
+
+<*
+ A socket of a module's image: its pin's name and its type. False past the last.
+*>
+fn bool Runtime.socket(self, ulong mod, uint socket, Str* pin, Type* type) => fx_graph_module_socket(self, mod, socket, pin, type);
+
+<*
+ No instance writes there any more.
+*>
+fn void Runtime.end_seen(self, Seen* seen) => fx_graph_seen_end(self, seen);
+
 fn void Instance.free(self) => fx_graph_instance_destroy(self);
 fn ulong Instance.owner(self) => fx_graph_instance_module(self);
 fn void* Instance.memory(self) => fx_graph_instance_memory(self);
@@ -324,6 +416,11 @@ fn void Instance.set_tag(self, void* tag) => fx_graph_instance_set_tag(self, tag
  Whether the watch is told of it: no, until this says so.
 *>
 fn void Instance.set_watched(self, bool watched) => fx_graph_instance_set_watched(self, watched);
+<*
+ What it does is counted and copied there from now on, null for nowhere: until
+ it is freed, or its module reloaded.
+*>
+fn void? Instance.set_seen(self, Seen* seen) => check(fx_graph_instance_set_seen(self, seen));
 
 <*
  A value a mark shows, to be read now, and the name of its pin. False past

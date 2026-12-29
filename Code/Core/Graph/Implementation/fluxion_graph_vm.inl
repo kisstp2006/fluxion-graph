@@ -36,13 +36,17 @@ static FX_ALWAYS_INLINE int64_t to_i64(double x) {
 
 #if defined(__GNUC__) || defined(__clang__)
 # define THREADED 1
+/* Where its jumps lie to the lines of the cache is as fast as it is timed,
+ * whatever stands before it: by chance, a mark cost twice as much. */
+# define ON_A_LINE __attribute__((aligned(64)))
 #else
 # define THREADED 0
+# define ON_A_LINE
 #endif
 
 #include "fluxion_graph_values.inl"
 
-static fx_graph_outcome execute(vm_stack *st, unit *u, fx_graph_instance *inst, uint8_t *base, uint32_t fo, uint32_t pc, void *result) {
+static ON_A_LINE fx_graph_outcome execute(vm_stack *st, unit *u, fx_graph_instance *inst, uint8_t *base, uint32_t fo, uint32_t pc, void *result) {
     fx_graph_runtime *rt = u->rt;
     uint32_t fi = ((frame_head *)(base + fo))->function;
     const fx_graph_function *fn = &u->fns[fi];
@@ -298,8 +302,8 @@ dispatch:
     }
     CASE(MARK) {
         if (FX_UNLIKELY(inst->watched)) {
-            CALLING_OUT();
-            if (FX_UNLIKELY(!tell_watch(u, inst, base, fo, ip))) goto ended;
+            STACK_FREE_FROM_HERE();
+            if (FX_UNLIKELY(!(inst->seen ? see_mark : tell_mark)(st, u, inst, base, fo, ip))) goto ended;
         }
         ip += 5;
         NEXT();

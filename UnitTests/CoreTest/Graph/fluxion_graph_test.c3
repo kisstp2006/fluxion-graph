@@ -92,6 +92,23 @@ fn void runs_a_graph() @test
 	test::@check(vm.waiting() == 0, "nothing waits");
 	test::@check(vm.later() == 0 && vm.later_size(1) == 0 && !vm.finish(1), "nothing that takes time");
 
+	// All of a list at once, and what is seen of a graph without marks.
+	Entry each = host.entry(door, "update")!!;
+	Instance[3] all = { on_door, (Instance)null, on_door };
+	void*[1] args = { &dt };
+	CInt how;
+	test::@check(vm.call_each(&all, &each, &args, &how) == 3 && how == graph::RETURNED, "each");
+	test::@check(*(float*)total.ptr == 1, "each once: %s", *(float*)total.ptr);
+	Seen seen;
+	Str pin;
+	Type type;
+	test::@check(vm.marks(door).len == 0 && !vm.socket(door, 0, &pin, &type), "no marks");
+	on_door.set_seen(&seen)!!;
+	vm.end_seen(&seen);
+	SeenValue value;
+	seen = { .socket_count = 1, .values = &value };
+	test::@check(@catch(on_door.set_seen(&seen)) == scripting::INVALID_ARGUMENT, "places for another graph");
+
 	buf[0] = 0;
 	ulong bad;
 	test::@check(@catch(host.load("res://bad.fxgb", mover(&buf)[:351], &bad)) == scripting::LOAD_FAILED, "a cut image refused");

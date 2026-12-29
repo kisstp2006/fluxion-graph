@@ -208,6 +208,18 @@ clock.BeginFrame();                                         // what waits from h
 clock.Tick(dt, on => ((Hero)on.Owner!).IsOn);               // off: its waits stand still
 ```
 
+Thousands on one graph are called with one step into C:
+
+```csharp
+nint[] list = [.. heroes.Select(hero => hero.Graph.Pointer)];   // kept; 0 where one was taken out, also in the middle of it
+for (int from = 0; from < list.Length;)
+{
+    var calls = vm.CallEach(list.AsSpan(from), entry, args, in changes);    // entry = host.Entry(mover, "update")
+    from += calls.Done;                                     // all of them, or up to one that raised or waits, or that changed `changes`
+    if (calls.Error is { } error) Console.WriteLine(error.Message);
+}
+```
+
 `vm.IsThere = handle => world.IsAlive(handle)` is what the node *Is there* asks, and
 `vm.Seed` makes chance the same each time, as a replay or a test wants it.
 
@@ -257,6 +269,30 @@ from the one around it. What is told may take its time, which is all a
 breakpoint needs. What it throws ends the call, as an error at the node; a
 reload of the graph meanwhile ends it too, with none. In C it is `fx_graph_set_watch`,
 `fx_graph_instance_set_watched` and `fx_graph_mark_value`.
+
+An event for each mark is for who looks at a few. For an editor that shows what
+runs a few times a second, C counts and copies by itself:
+
+```csharp
+using var seen = new GraphSeen(vm, module);                 // room for how often each mark was come to, and each socket's last value
+onHero.See(seen);                                           // several instances may share one
+seen.Stops[place] = 1;                                      // Marked is told here alone, and everywhere while seen.Step
+
+for (int i = 0; i < seen.Marks.Length; i++)                 // later, as often as there is somebody to look
+{
+    var mark = seen.Marks[i];                               // its function, its kind, its node or wire, its sockets
+    if (seen.Times[i] > 0) Console.WriteLine($"{mark.Kind} {mark.Number}: {seen.Times[i]} times");
+    for (int socket = (int)mark.Socket; socket < mark.Socket + mark.Values; socket++)
+        if (seen.Take(socket) != 0) Console.WriteLine(seen.Value(socket).ToJson());
+}
+seen.Times.Clear();
+```
+
+A value's text is copied with it, up to the room there is, and `SeenState.Cut` says
+if that was not all. A list is its owner's and shows nothing; a handle is a number,
+and whether its thing still is, the engine says. It ends when the graph is
+reloaded, whose marks are others then. In C it is `fx_graph_instance_set_seen`, on
+memory of the host's.
 
 ## Said
 
@@ -449,8 +485,8 @@ editor are plain C#. Their dependencies are fetched by the build.
 
 | Folder | What is in it |
 | --- | --- |
-| `UnitTests/CoreTest/Graph/` | The C and C3 tests, on images laid out by hand; all that waits, by itself and at random beside a list of what must go on when; components and their fields; marks; messages; text, sines and chance; and twenty thousand images broken at random. |
-| `UnitTests/ToolsTest/GraphCompiler/` | An API given from C#, a graph built, written and read back, compiled, loaded and run: hooks, a loop, a handler, a wait, a method on its object, vectors, an error at its node, marks, a reload. Components' fields, and what is told of a watched graph, in its order. Each kind of node run, by a table of what it comes to; a plugin's rows and writers, and broken ones. What an editor is told of the nodes, and what mends a problem. Messages said and heard. Rings, thousands of nodes in a row, broken files, numbers of every size against C#, every problem at once, and a thousand graphs put together at random, those that compile loaded and run, what they wait for coming or not, and doing the same with marks as without. |
+| `UnitTests/CoreTest/Graph/` | The C and C3 tests, on images laid out by hand; all that waits, by itself and at random beside a list of what must go on when; components and their fields; marks, told and counted; an entry on many instances while they come and go; messages; text, sines and chance; and twenty thousand images broken at random. |
+| `UnitTests/ToolsTest/GraphCompiler/` | An API given from C#, a graph built, written and read back, compiled, loaded and run: hooks, a loop, a handler, a wait, a method on its object, vectors, an error at its node, marks, a reload. Components' fields, and what is told of a watched graph, in its order. Each kind of node run, by a table of what it comes to; a plugin's rows and writers, and broken ones. What an editor is told of the nodes, and what mends a problem. Messages said and heard. What is seen without an event for each mark, the same as the marks tell on graphs at random; many instances called at once. Rings, thousands of nodes in a row, broken files, numbers of every size against C#, every problem at once, and a thousand graphs put together at random, those that compile loaded and run, what they wait for coming or not, and doing the same with marks as without. |
 | `UnitTests/EditorTest/GraphEditor/` | The editor without a window: frames read back as commands, and the pointer and keys acting on a graph. |
 | `Tools/Bench/` | The benchmark. |
 

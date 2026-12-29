@@ -85,6 +85,7 @@ static unsafe partial class Native
     [LibraryImport(Lib)] internal static partial byte fx_graph_module_hears(void* runtime, ulong module, uint import);
     [LibraryImport(Lib)] internal static partial int fx_graph_call(void* instance, ScriptEntry* entry, void** args, void* result,
         delegate* unmanaged[Cdecl]<void*, int, void*, void> ended, void* context);
+    [LibraryImport(Lib)] internal static partial nuint fx_graph_call_each(nint* instances, nuint count, ScriptEntry* entry, void** args, ulong* changes, int* how);
     [LibraryImport(Lib), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl), typeof(CallConvSuppressGCTransition)])]
     internal static partial nuint fx_graph_waiting(void* runtime);
     [LibraryImport(Lib)] internal static partial int fx_graph_instance_create(void* runtime, ulong module, ulong self, void* clock, void** instance);
@@ -119,6 +120,8 @@ public sealed unsafe class GraphRuntime : IDisposable
         }
     }
     internal bool IsDisposed => handle == null;
+    /// <summary>What C writes to: held until it is disposed, or this is.</summary>
+    internal HashSet<GraphSeen> Seen { get; } = [];
     /// <summary>Told of every mark that a watched instance (<see cref="GraphInstance.Watched"/>) of a graph compiled to be
     /// watched comes to, in the middle of its call, which goes on when this returns: it may take its time, and so hold the
     /// game still at a node. It may read, call the engine and dispose instances. If it reloads or unloads the graph the call
@@ -189,6 +192,7 @@ public sealed unsafe class GraphRuntime : IDisposable
         var gone = handle;
         handle = null;
         Native.fx_graph_runtime_destroy(gone);
+        foreach (var seen in Seen.ToArray()) seen.Dispose();
         self.Free();
     }
 
@@ -231,6 +235,27 @@ public sealed unsafe class GraphRuntime : IDisposable
         void* i;
         Native.Check(Native.fx_graph_instance_create(Handle, module, self, clock == null ? null : clock.Handle, &i), "create a graph instance");
         return new GraphInstance(this, i, module);
+    }
+
+    /// <inheritdoc cref="CallEach(ReadOnlySpan{nint}, ScriptEntry, void**, ref readonly ulong)"/>
+    public GraphCalls CallEach(ReadOnlySpan<nint> instances, ScriptEntry entry, void** args = null) =>
+        CallEach(instances, entry, args, in Unsafe.NullRef<ulong>());
+
+    /// <summary>An entry (<see cref="ScriptHost.Entry"/>) called on many instances of its module, by their
+    /// <see cref="GraphInstance.Pointer"/>, one after another with the same arguments: one step into C for all. Each place is
+    /// read just before its turn, so who is not to be called any more is taken out, 0, by the engine functions the graphs
+    /// call. An instance that one of them disposes has no turn, though it stands there still. It stops behind a call that did
+    /// not just return, and the host goes on with the places from <see cref="GraphCalls.Done"/> on, those gone by then taken
+    /// out.</summary>
+    /// <param name="changes">A number of the host's: behind a call that made it another one this stops too, so that the host
+    /// sees anew who may run.</param>
+    public GraphCalls CallEach(ReadOnlySpan<nint> instances, ScriptEntry entry, void** args, ref readonly ulong changes)
+    {
+        ObjectDisposedException.ThrowIf(handle == null, this);
+        int how, done;
+        fixed (nint* list = instances)
+        fixed (ulong* number = &changes) done = (int)Native.fx_graph_call_each(list, (nuint)instances.Length, &entry, args, number, &how);
+        return new(done, (GraphOutcome)how, (GraphOutcome)how == GraphOutcome.Raised ? FluxionScripting.TakeError() : null);
     }
 
     /// <summary>For an engine function that takes time, inside the call a graph makes of it: the number to finish it by
@@ -508,6 +533,11 @@ public enum GraphOutcome
     Cancelled,
 }
 
+/// <summary>How far <see cref="GraphRuntime.CallEach(ReadOnlySpan{nint}, ScriptEntry, void**)"/> came.</summary>
+/// <param name="Done">The places it is done with: all of them, or up to the call that <paramref name="How"/> tells of.</param>
+/// <param name="Error">Why it raised, if it did.</param>
+public readonly record struct GraphCalls(int Done, GraphOutcome How, ScriptError? Error);
+
 /// <summary>A graph on an object. Its pointer is the instance a hook is called on. It goes with its runtime at the latest.</summary>
 public sealed unsafe class GraphInstance : IDisposable
 {
@@ -552,6 +582,13 @@ public sealed unsafe class GraphInstance : IDisposable
         }
     }
     bool watched;
+    /// <summary>What it does is counted and kept in <paramref name="seen"/> from now on, null for nowhere. That ends by
+    /// itself when its module is reloaded or unloaded.</summary>
+    public void See(GraphSeen? seen)
+    {
+        if (seen != null && seen.Runtime != runtime) throw new ArgumentException("what another runtime's graphs are seen by", nameof(seen));
+        Native.Check(Native.fx_graph_instance_set_seen(Handle, seen == null ? null : seen.Handle), "see a graph");
+    }
     /// <summary>What a host's CallHook and an entry take as their instance.</summary>
     public nint Pointer => (nint)Handle;
     /// <summary>Its variables, as the image lays them out, until the next reload. Their text is read here, and written
