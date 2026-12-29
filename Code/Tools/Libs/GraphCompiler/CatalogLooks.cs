@@ -28,6 +28,8 @@ public sealed record NodeLook(string Id, string Title)
     /// <summary>Whether there is such a node. One there is not, a newer version's or that of a plugin that is off, has the
     /// sockets its wires and values name.</summary>
     public bool IsKnown { get; init; } = true;
+    /// <summary>What it names, by its name now, as <see cref="Node.Member"/> has it; "" for one that names nothing.</summary>
+    public string Names { get; init; } = "";
     /// <summary>What it names and the type it is of, in words; "" for one that does not.</summary>
     public string Member { get; init; } = "";
     public string Type { get; init; } = "";
@@ -164,13 +166,24 @@ public sealed partial class Catalog
         var mark = MarkOf(row, n.Member);
         var look = new NodeLook(IdOf(row, n.Member), TitleOf(row, n.Member, n.Type))
         {
-            Member = row.For == OfferedFor.Itself ? "" : member, Type = type, Symbol = row.Symbol, Group = GroupOf(row, n.Member), Family = row.Colour.ToLowerInvariant(),
+            Names = NameNow(row, n.Member), Member = row.For == OfferedFor.Itself ? "" : member, Type = type, Symbol = row.Symbol, Group = GroupOf(row, n.Member), Family = row.Colour.ToLowerInvariant(),
             Icon = mark.Icon.Length > 0 ? mark.Icon : row.Icon, Words = $"{row.Words} {mark.Words}".Trim(), Doc = DocOf(f, row, n.Member), Common = mark.Common || row.Common,
             Runs = !IsPure(f, row, n), Origin = OriginOf(row, n.Member), Settings = row.Settings,
             Inputs = SocketsOf(f, n, row, mark, false), Outputs = SocketsOf(f, n, row, mark, true),
         };
         return n.Kind == "entry" ? OfStart(f, look) : look;
     }
+
+    /// <summary>What a member is called in the engine now, that may have been called otherwise when the graph was made.</summary>
+    string NameNow(NodeKind row, string member) => row.For switch
+    {
+        OfferedFor.Functions => Api.Function(member)?.Name,
+        OfferedFor.Events or OfferedFor.Sends => Api.Event(member)?.Name,
+        OfferedFor.Components => Api.Component(member)?.Name,
+        OfferedFor.Fields or OfferedFor.FieldsToSet => Api.Field(member)?.FullName,
+        OfferedFor.ScriptFields or OfferedFor.ScriptFieldsToSet => Api.FieldOfScript(member)?.FullName,
+        _ => null,
+    } ?? member;
 
     /// <summary>Where a function begins is titled as the function.</summary>
     NodeLook OfStart(Function f, NodeLook look)
@@ -195,7 +208,7 @@ public sealed partial class Catalog
             if (l.From.Node == n.Id) Add(outputs, l.From.Pin);
         }
         foreach (string pin in n.Values.Keys) Add(inputs, pin);
-        return new(n.Kind, n.Kind) { IsKnown = false, Member = n.Member, Type = n.Type, Group = "Other", Family = "other", Inputs = inputs, Outputs = outputs };
+        return new(n.Kind, n.Kind) { IsKnown = false, Names = n.Member, Member = n.Member, Type = n.Type, Group = "Other", Family = "other", Inputs = inputs, Outputs = outputs };
     }
 
     List<SocketLook> SocketsOf(Function f, Node n, NodeKind row, NodeMark mark, bool output)

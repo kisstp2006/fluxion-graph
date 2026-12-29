@@ -692,6 +692,7 @@ sealed unsafe partial class SoundTests
         Next(f, ref last, "event.emit", "struck");
         var result = GraphCompiler.Compile(g, api);
         Check(result.Image != null && catalog.Title(f.Nodes[1]) == "Play a sound", Said(result));
+        Check(f.Nodes.Skip(1).Select(node => catalog.Look(f, node).Names).SequenceEqual(["PlayOneShot", "Door.SwingOpen", "Light", "hit"]), "an editor is told the names of now");
         string image = System.Text.Encoding.Latin1.GetString(result.Image!);
         Check(new[] { "PlayOneShot", "Door.SwingOpen", "Light", "hit" }.All(image.Contains) && !new[] { "Beep", "Gate", "Lamp", "struck" }.Any(image.Contains), "by the names they have now");
 
