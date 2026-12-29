@@ -154,11 +154,14 @@ typedef struct listener {
 } listener;
 
 struct fx_graph_instance {
-    fx_graph_runtime *rt;
-    fx_scripting_module module;
+    /* What each call needs stands together. */
     unit *u;
     uint8_t *memory;
     uint64_t self;
+    /* In the runtime's list: the one made next, and the one made before it. */
+    fx_graph_instance *prev, *next;
+    fx_graph_runtime *rt;
+    fx_scripting_module module;
     void *tag;
     /* NULL once it is destroyed: while a graph runs, which may be its own, it
      * is freed later. */
@@ -170,7 +173,6 @@ struct fx_graph_instance {
     uint32_t sub_count;
     /* Its marks are told. */
     bool watched;
-    fx_graph_instance *prev, *next;
 };
 
 typedef struct text_chunk text_chunk;
@@ -301,6 +303,9 @@ typedef struct vm_stack {
     uint64_t thing;
     uint8_t *found;
     const component *found_as;
+    /* The instance made after the one the host called last. Only compared: it
+     * may be gone. */
+    const fx_graph_instance *following;
     /* The chunk text is copied into, and how much of it is taken. */
     text_chunk *fill;
     uint32_t used;
@@ -486,6 +491,28 @@ static FX_ALWAYS_INLINE fx_graph_outcome run(unit *u, fx_graph_instance *inst, u
     return how;
 }
 
+/* Memory on its way into the cache, where the compiler has a word for it. */
+#if defined(__GNUC__) || defined(__clang__)
+# define FETCH(p) __builtin_prefetch(p)
+#else
+# define FETCH(p) ((void)(p))
+#endif
+
+/* A host with thousands of things calls them mostly in the order they were
+ * made. While it does, what the next calls need is on its way from memory as
+ * this one runs: the variables of the next, and the instance after it. */
+static FX_ALWAYS_INLINE void fetch_ahead(const fx_graph_instance *inst) {
+    const fx_graph_instance *next = inst->prev;
+    const bool in_order = stack.following == inst;
+    stack.following = next;
+    if (!in_order || !next) return;
+    FETCH(next->memory);
+    if (next->prev) {
+        FETCH(next->prev);
+        FETCH(&next->prev->prev);
+    }
+}
+
 /* The host calls a hook, or an entry it was given. */
 static void call_entry(void *context, void *instance, void *const *args, void *result) {
     const entry *e = context;
@@ -494,6 +521,7 @@ static void call_entry(void *context, void *instance, void *const *args, void *r
         raise_at_node(e->u, e->function, 0, FX_GRAPH_ERROR_INSTANCE, "an instance of another module");
         return;
     }
+    fetch_ahead(inst);
     run(e->u, inst, e->function, args, result);
 }
 
