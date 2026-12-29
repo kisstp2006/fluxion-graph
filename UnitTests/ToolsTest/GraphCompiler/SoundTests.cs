@@ -744,6 +744,27 @@ sealed unsafe partial class SoundTests(World world)
         catch (InvalidOperationException e) { said = e.Message; }
         Check(said == "asked" && first.Tick(5, _ => true) == 1, "what it throws comes out, and nothing went on");
         world.Vm.Tick(1);
+
+        // What it asks as the time may be another clock's than that of its waits.
+        g = Graph(("step", "int"));
+        f = Hook(g, out last);
+        Next(f, ref last, "flow.every").Set("seconds", 3.0);
+        var more = Node(f, "math.add").Set("b", 1);
+        f.Link(Node(f, "var.get", "step"), "value", more, "a");
+        f.Link(more, "value", Next(f, ref last, "var.set", "step"), "value");
+        module = world.Load(GraphCompiler.Compile(g, world.Api).Image!);
+        using var often = Start(first);
+        int After(double seconds)
+        {
+            first.Tick(seconds);
+            world.Host.CallHook(module, world.RunHook, (void*)often.Pointer);
+            return World.Get<int>(often, "step");
+        }
+        Check(After(0) == 1 && After(2) == 1, "every three seconds, at once and later");
+        often.SetTime(second);
+        Check(After(20) == 1 && second.Tick(0.9) == 0 && After(0) == 1, "it goes on from what it said, by the other");
+        second.Tick(0.2);
+        Check(After(0) == 2, "until its rest has passed");
     }
 
     /// <summary>What the graph is on, in an engine none of whose functions takes a handle.</summary>

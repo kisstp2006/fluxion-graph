@@ -269,7 +269,8 @@ typedef struct fx_graph_socket {
  *   CALC_T F dst, F a, F b, N which
  *                                 for F32 and F64: an fx_graph_calc of a, or
  *                                 of a and b
- *   NOW F dst (F64)               the seconds the instance's clock has counted
+ *   NOW F dst (F64)               the seconds the instance's clock has counted,
+ *                                 or another: see fx_graph_instance_set_time
  *   RAND F dst (F64)              by chance, from 0 up to but never 1
  *   THERE F dst (B), F thing|NONE whether a thing still is: see fx_graph_set_there
  *
@@ -481,6 +482,10 @@ FX_GRAPH_API bool fx_graph_instance_at_initial(const fx_graph_instance *instance
  * from then; the calls that wait by it end. */
 FX_GRAPH_API fx_scripting_status fx_graph_clock_create(fx_graph_runtime *runtime, fx_graph_clock **out);
 FX_GRAPH_API void fx_graph_clock_destroy(fx_graph_clock *clock);
+/* From here on NOW says the time of this clock in the instance, NULL for the
+ * runtime's own, whichever counts its waits: for a host in whose worlds time
+ * stands still for some, as in a pause. It goes on from what it said before. */
+FX_GRAPH_API void fx_graph_instance_set_time(fx_graph_instance *instance, fx_graph_clock *clock);
 
 /* An instance with a call that waits, and whether it may run now. If not, the
  * wait stands still: neither its time passes nor does it go on. */

@@ -202,6 +202,10 @@ struct fx_graph_instance {
     listener *listeners;
     fx_scripting_subscription *subs;
     uint32_t sub_count;
+    /* What NOW says: the seconds of this clock, and what the clocks before it
+     * had counted more. */
+    fx_graph_clock *time;
+    double ahead;
 };
 
 
@@ -1466,7 +1470,7 @@ fx_scripting_status fx_graph_instance_create(fx_graph_runtime *rt, fx_scripting_
     fx_graph_instance *inst = calloc(1, sizeof *inst);
     if (!inst) return FX_SCRIPTING_OUT_OF_MEMORY;
     if (!clock) clock = &rt->clock;
-    *inst = (fx_graph_instance){.rt = rt, .module = module, .self = self, .clock = clock, .next = rt->instances};
+    *inst = (fx_graph_instance){.rt = rt, .module = module, .self = self, .clock = clock, .next = rt->instances, .time = clock};
     if (info.unit && !(inst->memory = variables_for(info.unit, NULL, NULL))) {
         free(inst);
         return FX_SCRIPTING_OUT_OF_MEMORY;

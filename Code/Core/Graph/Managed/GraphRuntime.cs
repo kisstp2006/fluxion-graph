@@ -77,6 +77,7 @@ static unsafe partial class Native
     [LibraryImport(Lib)] internal static partial void fx_graph_begin_frame(void* runtime, void* clock);
     [LibraryImport(Lib)] internal static partial int fx_graph_clock_create(void* runtime, void** clock);
     [LibraryImport(Lib)] internal static partial void fx_graph_clock_destroy(void* clock);
+    [LibraryImport(Lib)] internal static partial void fx_graph_instance_set_time(void* instance, void* clock);
     [LibraryImport(Lib)] internal static partial ulong fx_graph_later(void* runtime);
     [LibraryImport(Lib)] internal static partial byte fx_graph_finish(void* runtime, ulong number, void* result);
     [LibraryImport(Lib)] internal static partial byte fx_graph_fail(void* runtime, ulong number, byte* message, nuint len);
@@ -597,6 +598,14 @@ public sealed unsafe class GraphInstance : IDisposable
     {
         if (seen != null && seen.Runtime != runtime) throw new ArgumentException("what another runtime's graphs are seen by", nameof(seen));
         Native.Check(Native.fx_graph_instance_set_seen(Handle, seen == null ? null : seen.Handle), "see a graph");
+    }
+    /// <summary>From here on what a graph asks as the time is that of <paramref name="clock"/> in this instance, whichever
+    /// counts its waits: for a host in whose worlds time stands still for some, as in a pause. It goes on from what it
+    /// said before.</summary>
+    public void SetTime(GraphClock clock)
+    {
+        if (clock.Runtime != runtime) throw new ArgumentException("a clock of another runtime", nameof(clock));
+        Native.fx_graph_instance_set_time(Handle, clock.Handle);
     }
     /// <summary>What a host's CallHook and an entry take as their instance.</summary>
     public nint Pointer => (nint)Handle;

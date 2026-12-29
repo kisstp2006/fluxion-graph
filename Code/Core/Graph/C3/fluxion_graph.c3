@@ -247,6 +247,7 @@ extern fn void fx_graph_set_seed(Runtime runtime, ulong seed);
 extern fn void fx_graph_set_there(Runtime runtime, ThereFn there, void* context);
 extern fn CInt fx_graph_clock_create(Runtime runtime, Clock* out);
 extern fn void fx_graph_clock_destroy(Clock clock);
+extern fn void fx_graph_instance_set_time(Instance instance, Clock clock);
 extern fn usz fx_graph_tick(Runtime runtime, Clock clock, double seconds, MayRunFn may_run, void* context);
 extern fn void fx_graph_begin_frame(Runtime runtime, Clock clock);
 extern fn ulong fx_graph_later(Runtime runtime);
@@ -326,6 +327,12 @@ fn Clock? Runtime.clock(self)
  The calls that wait by it end.
 *>
 fn void Clock.free(self) => fx_graph_clock_destroy(self);
+
+<*
+ From here on NOW says the time of clock in the instance, the runtime's own if
+ none, whichever counts its waits. It goes on from what it said before.
+*>
+fn void Instance.set_time(self, Clock clock = (Clock)null) => fx_graph_instance_set_time(self, clock);
 
 <*
  Time passes for a clock, the runtime's own if none: the calls that waited
