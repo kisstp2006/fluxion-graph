@@ -52,6 +52,15 @@ sealed class FileReader
 
     public void Wrong(FormattableString what) => faults.Add(Problem.Of(Function, Node, Place() is { Length: > 0 } place ? $"{place}: {what}" : what));
 
+    /// <summary>The members that are of another kind than is read here, and are kept with those nobody knows.</summary>
+    HashSet<string>? unread;
+
+    void WrongKind(string name, JsonElement member, FormattableString what)
+    {
+        Wrong(what);
+        if (IsSound(member)) (unread ??= []).Add(name);
+    }
+
     /// <summary>The member, if it is there and not null.</summary>
     bool Has(string name, out JsonElement member) => element.TryGetProperty(name, out member) && member.ValueKind != JsonValueKind.Null;
 
@@ -75,7 +84,7 @@ sealed class FileReader
     string? Text(string name, JsonElement e)
     {
         if (e.ValueKind == JsonValueKind.String && TryText(e, out string text)) return text;
-        Wrong($"\"{name}\" is not text");
+        WrongKind(name, e, $"\"{name}\" is not text");
         return null;
     }
 
@@ -98,7 +107,7 @@ sealed class FileReader
     {
         if (!Has(name, out var e)) return false;
         if (e.ValueKind is JsonValueKind.True or JsonValueKind.False) return e.GetBoolean();
-        Wrong($"\"{name}\" is neither true nor false");
+        WrongKind(name, e, $"\"{name}\" is neither true nor false");
         return false;
     }
 
@@ -106,7 +115,7 @@ sealed class FileReader
     {
         if (!Has(name, out var e)) return null;
         if (e.ValueKind == JsonValueKind.Number && e.TryGetUInt32(out uint n)) return n;
-        Wrong($"\"{name}\" is not a whole number from 0 to {uint.MaxValue}");
+        WrongKind(name, e, $"\"{name}\" is not a whole number from 0 to {uint.MaxValue}");
         return null;
     }
 
@@ -125,7 +134,7 @@ sealed class FileReader
     {
         if (Json(name) is not { } node) return null;
         if (node is JsonObject o) return o;
-        Wrong($"\"{name}\" is not a JSON object");
+        WrongKind(name, element.GetProperty(name), $"\"{name}\" is not a JSON object");
         return null;
     }
 
@@ -176,7 +185,7 @@ sealed class FileReader
             var (x, y) = (e[0].GetSingle(), e[1].GetSingle());
             if (float.IsFinite(x) && float.IsFinite(y)) return (x, y);
         }
-        Wrong($"\"{name}\" is not two numbers");
+        WrongKind(name, e, $"\"{name}\" is not two numbers");
         return default;
     }
 
@@ -195,7 +204,7 @@ sealed class FileReader
         if (!Has(name, out var e)) yield break;
         if (e.ValueKind != JsonValueKind.Array)
         {
-            Wrong($"\"{name}\" is not a list");
+            WrongKind(name, e, $"\"{name}\" is not a list");
             yield break;
         }
         int count = 0;
@@ -213,7 +222,7 @@ sealed class FileReader
         if (!Has(name, out var e)) yield break;
         if (e.ValueKind != JsonValueKind.Object)
         {
-            Wrong($"\"{name}\" is not a JSON object");
+            WrongKind(name, e, $"\"{name}\" is not a JSON object");
             yield break;
         }
         foreach (var (member, value) in Members(e))
@@ -221,14 +230,15 @@ sealed class FileReader
             else Wrong($"\"{name}\" has half a character for a name");
     }
 
-    /// <summary>The members that are none of <paramref name="known"/>: a newer editor's, kept as they are.</summary>
+    /// <summary>The members that are none of <paramref name="known"/>, or of another kind than they were read as: a newer editor's,
+    /// kept as they are. To be asked for once all the others are read.</summary>
     public Dictionary<string, JsonNode?>? Others(params ReadOnlySpan<string> known)
     {
         Dictionary<string, JsonNode?>? others = null;
         foreach (var p in element.EnumerateObject())
         {
             bool isKnown = false;
-            foreach (string name in known) isKnown |= p.NameEquals(name);
+            foreach (string name in known) isKnown |= p.NameEquals(name) && unread?.Contains(name) != true;
             if (isKnown) continue;
             try { (others ??= [])[p.Name] = Json(p.Name, p.Value); }
             catch (InvalidOperationException) { Wrong($"half a character for a name"); }

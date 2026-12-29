@@ -33,11 +33,13 @@ public sealed class NodeLabel
     internal Label Label { get; } = new();
 }
 
-/// <summary>A way the run goes on, by an output of the node; "" for the end of the run here. A run that ends, or a "Next
-/// turn" of a loop's body, goes to <paramref name="Back"/>; without one it goes where the node's own does, back into the loop
+/// <summary>A way the run goes on, by an output of the node; null for the end of the run here, as <see cref="End"/> is. A run
+/// that ends, or a "Next turn" of a loop's body, goes to <paramref name="Back"/>; without one it goes where the node's own does, back into the loop
 /// or the sequence around it. "Leave the loop" goes to <paramref name="Leave"/>, which makes the way a loop's body.</summary>
-public readonly record struct NodeWay(string Output, NodeLabel? Back = null, NodeLabel? Leave = null)
+public readonly record struct NodeWay(string? Output, NodeLabel? Back = null, NodeLabel? Leave = null)
 {
+    public static NodeWay End => new(null);
+
     public static implicit operator NodeWay(string output) => new(output);
 }
 

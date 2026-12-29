@@ -18,7 +18,7 @@ public enum Repair
     None,
     /// <summary>Take <see cref="Problem.Wire"/> off.</summary>
     TakeOffWire,
-    /// <summary>Give one of the nodes with this number a new one: <see cref="Function.NewId"/>.</summary>
+    /// <summary>Give one of the nodes with this number a new one: <see cref="Function.GiveNewNumber"/>.</summary>
     GiveNewNumber,
     /// <summary>Let the node name <see cref="Problem.NewName"/>, or without a node the handler that event: what it names was called otherwise once.</summary>
     UseNewName,
@@ -72,21 +72,33 @@ public static class GraphCompiler
     public static CompileResult Compile(GraphFile file, ApiDescription api, bool watched = false, NodeSet? nodes = null)
     {
         var result = new CompileResult();
+        try { CompileInto(result, file, new Module(new Catalog(api, file, nodes), watched)); }
+        catch (CompileError e) { result.Problems.Add(Problem.Of("", e.Node, e.Words)); }
+        catch (Exception e) when (e is not OutOfMemoryException) { result.Problems.Add(Problem.Of("", 0, $"the compiler cannot make this: {e.Message}")); }
+        return result;
+    }
+
+    static void CompileInto(CompileResult result, GraphFile file, Module m)
+    {
         result.Problems.AddRange(file.Faults);
-        var m = new Module(new Catalog(api, file, nodes), watched);
         foreach (var fault in GraphNames.Faults(file)) (fault.IsWarning ? result.Warnings : result.Problems).Add(fault);
         m.Lay(result.Problems);
         var functions = new List<FunctionCompiler>();
         for (int i = 0; i < file.Functions.Count; i++)
         {
             var function = new FunctionCompiler(m, file.Functions[i], (uint)i, result);
-            if (function.Compile() is { } image) m.Image.Functions.Add(image);
+            var image = function.Compile();
+            if (function.RepeatsValues)
+            {
+                function = new(m, file.Functions[i], (uint)i, result, keepsValues: true);
+                image = function.Compile();
+            }
+            if (image != null) m.Image.Functions.Add(image);
             functions.Add(function);
         }
         FindWaiting(functions, result.Waiting);
         foreach (var function in functions) function.Warn();
         if (result.Problems.Count == 0) result.Image = m.Image.Write();
-        return result;
     }
 
     /// <summary>The functions with a wait, then those that call one of them, until no more are found.</summary>

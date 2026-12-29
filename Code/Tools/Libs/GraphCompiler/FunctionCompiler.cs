@@ -46,11 +46,18 @@ sealed record Cont(int Id, Label? Target, uint Within = 0, Cont? Outer = null, L
     public Action? Close { get; init; }
 }
 
-sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileResult told)
+/// <param name="keepsValues">Values that many read and nothing changes are worked out once, on the way to all who read them.
+/// That is only for a function that is very large without it: it works them out though the run may come to none of those.</param>
+sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileResult told, bool keepsValues = false)
 {
     /// <summary>The most words of code a function may come to. Nodes reached from both ways of many sequences or loops, one
     /// within the other, are made once for each way, which doubles with every one of them.</summary>
     const int MostCode = 1 << 19;
+    /// <summary>How often one node may be written out, where all sequences and loops together do not have more ways: what doubles
+    /// with each of them is told long before it comes to the most code.</summary>
+    const int MostTimesWritten = 1 << 12;
+    /// <summary>From this many words on code that is mostly values is made with those kept that can be.</summary>
+    const int ManyWords = 1 << 16;
     /// <summary>The most bytes of values a function may have at once: the VM takes no larger frame.</summary>
     const int MostValues = 1 << 18;
     /// <summary>How often a node is gone over once a problem was found: on some ways to it more may be wrong than on others, but no
@@ -73,10 +80,10 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
     /// <summary>What is left to compile, the next on top: a node's ways on are put here and not gone into, so a run of
     /// thousands of nodes needs no deeper stack than one of two.</summary>
     readonly Stack<Action> left = new();
-    readonly HashSet<(uint, string)> tellings = [];
+    readonly HashSet<(uint, string?, Link?, string)> tellings = [];
     readonly HashSet<Link> toldWires = [];
     readonly HashSet<uint> toldNodes = [];
-    readonly Dictionary<uint, int> inVain = [];
+    readonly Dictionary<uint, int> inVain = [], written = [];
     uint node, lineNode;
     int conts = 1;
     TypeInfo? result;
@@ -95,7 +102,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
         if (wire is { } l) toldWires.Add(l);
         toldNodes.Add(at);
         var problem = Problem.Of(f.Name, at, words) with { Pin = pin, Wire = wire, Repair = repair, NewName = newName };
-        if (tellings.Add((at, problem.Message))) told.Problems.Add(problem);
+        if (tellings.Add((at, pin, wire, problem.Message))) told.Problems.Add(problem);
     }
 
     /// <summary>A type by its name, or an unknown one when there is none: the problem is told, and compiling goes on.</summary>
@@ -114,18 +121,16 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
     {
         cat.Index(f);
         try { return CompileIndexed(); }
+        catch (CompileError e) { Tell(e.Node, e.Words); }
         // A fault of the compiler's own, or a graph of a kind nobody thought of: told as the graph's problems are.
-        catch (Exception e) when (e is not CompileError and not OutOfMemoryException)
-        {
-            Tell(node, $"the compiler cannot make this: {e.Message}");
-            return null;
-        }
+        catch (Exception e) when (e is not OutOfMemoryException) { Tell(node, $"the compiler cannot make this: {e.Message}"); }
         finally { cat.Forget(); }
+        return null;
     }
 
     FunctionImage? CompileIndexed()
     {
-        int problems = told.Problems.Count;
+        var (problems, lines) = (told.Problems.Count, m.Image.Lines.Count);
         uint ev = ImageFormat.None;
         if (f.Kind == FunctionKind.Hook && !api.Hooks.ContainsKey(f.Name))
         {
@@ -169,21 +174,25 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
         LayLocals();
         TellRings();
 
-        int steps = 0;
+        // All of them may share one end.
+        mostTimesWritten = Math.Max(MostTimesWritten, 2 * flow.Reached.Sum(visit => cat.Pins(f, visit.Node).Count(p => p.Output && p.Exec)));
         left.Push(() => Run(entries[0].Id, new Cont(0, null)));
-        while (left.TryPop(out var next))
+        while (left.TryPop(out var next) && !IsTooLarge && !RepeatsValues)
         {
-            if (code.Count > MostCode || ++steps > MostCode)
-            {
-                Tell(0, $"the code becomes too large: many sequences or loops lie one within the other, and lead to the same nodes. Put part of it in a function of its own");
-                break;
-            }
-            next();
+            try { next(); }
+            // Of a step after a node's own: at the end of a way, or once a loop is over.
+            catch (CompileError e) { Tell(e.Node, e.Words); }
+            RepeatsValues = !keepsValues && code.Count > ManyWords && flow.CanKeep && AreMostlyValues && told.Problems.Count == problems;
+        }
+        if (RepeatsValues)
+        {
+            m.Image.Lines.RemoveRange(lines, m.Image.Lines.Count - lines);
+            return null;
         }
         // The values go after the constants: their operands move by as much.
         int shift = (constants.Count + 15) & ~15;
         int frame = shift + (valueSize + 15 & ~15);
-        if (frame > MostValues) Tell(0, $"holds {frame} bytes of values, more than the {MostValues} a call may have. Put part of it in a function of its own");
+        if (IsTooLarge || frame > MostValues) TellOfSize(frame);
         if (told.Problems.Count > problems) return null;
 
         foreach (var l in labels.Values)
@@ -198,6 +207,32 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
         };
         return new(f.Name, Module.Signature(ps.Select(p => p.Type), res), flags, ev, [.. code], (uint)frame, [.. constants],
                    [.. slots.Select(s => ((uint)(s.Slot.Offset + shift), (uint)s.Type.Size))], (uint)(result?.Size ?? 0)) { Named = named };
+    }
+
+    // ------------------------------------------------------------------ size
+
+    int mostTimesWritten;
+    /// <summary>The node that is written out more often than any should be.</summary>
+    uint? writtenTooOften;
+    /// <summary>The words of code that values came to, the most of them one input did, and the node it is of.</summary>
+    int wordsOfValues, mostWords;
+    uint mostWordsAt;
+
+    /// <summary>It was not compiled to its end, for most of it is values worked out anew for each who reads them, and some of
+    /// those can be kept.</summary>
+    public bool RepeatsValues { get; private set; }
+
+    bool IsTooLarge => writtenTooOften != null || code.Count > MostCode;
+    bool AreMostlyValues => writtenTooOften == null && wordsOfValues > code.Count / 2;
+
+    void TellOfSize(int frame)
+    {
+        if (writtenTooOften is { } often)
+            Tell(often, $"the code becomes too large: many sequences or loops lie one within the other and lead to this node, which is written out for each way to it. Put it in a function of its own");
+        else if (AreMostlyValues)
+            Tell(mostWordsAt, $"the code becomes too large: most of it is values, which are worked out again for each node that reads them, as this one does. Keep in a local value what many read");
+        else if (code.Count > MostCode) Tell(0, $"the code becomes too large. Put part of it in a function of its own");
+        else Tell(0, $"holds {frame} bytes of values, more than the {MostValues} a call may have. Put part of it in a function of its own");
     }
 
     void LayLocals()
@@ -354,11 +389,11 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
     /// <summary>On from an output run pin: the node it links to, or k.</summary>
     void Chain(Node n, string pin, Cont k)
     {
-        node = n.Id;
-        if (nodes.OutOf(n.Id, pin) is { } l)
+        (node, running) = (n.Id, n);
+        if (cat.WireFrom(f, n, pin) is { } l)
         {
-            if (nodes.Node(l.To.Node) == null) Tell(n.Id, $"a wire to node {l.To.Node}, which is gone", pin, l, Repair.TakeOffWire);
-            else if (IsWithin(l.To.Node, k)) Tell(n.Id, $"a wire back to node {l.To.Node} from inside of it: it would lie within itself without end. A loop and a sequence go on by themselves where the run ends", pin, l, Repair.TakeOffWire);
+            if (nodes.Node(l.To.Node) is not { } to) Tell(n.Id, $"a wire to node {l.To.Node}, which is gone", pin, l, Repair.TakeOffWire);
+            else if (IsWithin(to.Id, k) && !cat.StartsOver(to, l.To.Pin)) Tell(n.Id, $"a wire back to node {l.To.Node} from inside of it: it would lie within itself without end. A loop and a sequence go on by themselves where the run ends", pin, l, Repair.TakeOffWire);
             else
             {
                 Took(l);
@@ -396,14 +431,20 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
         var here = labels[(id, entered, k.Id)] = new Label();
         Bind(here);
         node = id;
+        if ((written[id] = written.GetValueOrDefault(id) + 1) > mostTimesWritten) writtenTooOften = id;
         memo.Clear();
         Begin(n);
-        try { Action(n, entered, k); }
+        var visit = new Visit(n, cat.StartsOver(n, entered));
+        try
+        {
+            if (keepsValues) KeepValues(flow!.KeptFrom(visit));
+            Action(n, entered, k);
+        }
         catch (CompileError e)
         {
             // Told, and on along every way there is, for what else is wrong.
             Tell(e.Node, e.Words);
-            foreach (var to in flow!.After(n)) Then(() => Run(to.Id, k));
+            foreach (var (to, isStartedOver) in flow!.After(visit)) Then(() => Run(to.Id, k, isStartedOver ? cat.StartingOver(to) : ""));
         }
     }
 
@@ -569,7 +610,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             {
                 var e = api.Event(n.Member)!;
                 uint im = m.Import(ImportKind.Event, e.Name, e.Payload);
-                bool limited = nodes.Into(n.Id, "seconds") != null || n.Values.GetValueOrDefault("seconds") != null;
+                bool limited = cat.WireInto(f, n, "seconds") != null || n.Values.GetValueOrDefault("seconds") != null;
                 Operand seconds = limited ? Input(n, "seconds", Type(api.Float)) : ImageFormat.None;
                 Val? payload = flow!.IsRead(new(n.Id, "payload")) || m.Watched && e.Payload.Length > 0 ? Output(n, "payload", Type(e.Payload)) : null;
                 var (came, late) = (Alloc(Type(api.Bool)), new Label());
@@ -601,7 +642,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
                     if (here != null) Bind(here);
                     if (i + 1 == count)
                     {
-                        Chain(n, i.ToString(), k);
+                        Then(() => Chain(n, i.ToString(), k));
                         return;
                     }
                     var next = new Label();
@@ -664,7 +705,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
                     Write(n, row, entered, k);
                     break;
                 }
-                Give(n, row.Out.First(s => s.Type != SocketType.Run).Name, Formulated(n, row));
+                Formulate(n, row);
                 Then(() => Chain(n, "then", k));
                 break;
             }
@@ -692,7 +733,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
         Seen(n, "index", index);
         Then(() => Chain(n, "body", new Cont(conts++, step, n.Id, k, exit) { Close = close }), () =>
         {
-            node = n.Id;
+            (node, running) = (n.Id, n);
             Bind(step);
             Op(Graph.Op.AddI32, index, index, Whole(Sc.I32, 1));
             Op(Graph.Op.Jmp, head);
@@ -715,7 +756,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
         _ when !cat.IsKnown(n.Kind) => $"a node of a kind this compiler does not know: {n.Kind}",
         _ when cat.Nodes.Find(n.Kind) is { Of.Count: > 0 } row && cat.WorkingType(f, n) is { Length: > 0 } type && api.Type(type) != null && !cat.Takes(row, type) =>
             $"{(row.Title.Length > 0 ? row.Title : row.Kind)} does not work on a {type}",
-        _ when cat.Nodes.Find(n.Kind) is { Of: ["list"] } && nodes.Into(n.Id, "list") == null => $"no list is wired to it",
+        _ when cat.Nodes.Find(n.Kind) is { Of: ["list"] } && cat.WireInto(f, n, "list") == null => $"no list is wired to it",
         "call" when api.Function(n.Member) == null => $"the engine has no function called {n.Member}",
         "graph.call" when cat.File.Function(n.Member) == null => $"the graph has no function called {n.Member}",
         "graph.call" when cat.File.Function(n.Member)!.Kind != FunctionKind.Function => $"{n.Member} is the engine's to call",

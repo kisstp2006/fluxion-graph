@@ -67,17 +67,18 @@ sealed partial class FunctionCompiler
     /// <summary>One without a type yet is a double.</summary>
     Val Typed(Part v) => v.Value ?? NumberOf(v.Number, Type(api.Double));
 
-    /// <summary>A number as a constant of a type: in each of a vector's floats.</summary>
+    /// <summary>A number as a constant of a type: in each of a vector's floats. One the type does not hold becomes what a value
+    /// does that is turned into it.</summary>
     Val NumberOf(double number, TypeInfo t)
     {
         int floats = Floats(t, api);
+        if (floats == 0 && Class(t) is not (Sc.None or Sc.F64) && !(t.IsWhole ? Module.Holds(t, Math.Truncate(number)) : float.IsFinite((float)number)))
+            return Cast(NumberOf(number, Type(api.Double)), t);
         if (floats == 0) return Constant(t, t.IsWhole ? (JsonNode)(long)number : number);
         var bytes = new byte[t.Size];
         for (int i = 0; i < floats; i++) BitConverter.TryWriteBytes(bytes.AsSpan(4 * i), (float)number);
         return new(Constant(bytes, t.Alignment), t);
     }
-
-    static bool IsWhole(double number) => number == Math.Floor(number) && Math.Abs(number) < long.MaxValue;
 
     /// <summary>One of two, the other not worked out.</summary>
     Val Chosen(ChoiceTerm choice, Dictionary<string, Val> names)
@@ -100,9 +101,21 @@ sealed partial class FunctionCompiler
         Op(Graph.Op.Jmp, done);
         Bind(no);
         var b = WorkOut(second, names);
-        Move(r, b.Value is { } value ? Cast(value, r.Type) : NumberOf(b.Number, r.Type));
+        var t = CommonType(a.Type, b);
+        if (t.Name == a.Type.Name)
+        {
+            Move(r, In(b, t));
+            Bind(done);
+            return r;
+        }
+        // Known only now that the first is worked out already: what it gave is brought to the type of both on the way out.
+        var (common, end) = (Alloc(t), new Label());
+        Move(common, In(b, t));
+        Op(Graph.Op.Jmp, end);
         Bind(done);
-        return r;
+        Move(common, In(new(r), t));
+        Bind(end);
+        return common;
     }
 
     static bool IsNumber(Term term) => term switch
@@ -247,19 +260,35 @@ sealed partial class FunctionCompiler
             var (y, x) = InOneType(right, left);
             return (x, y);
         }
-        TypeInfo t = a.Type;
-        if (right.Value is not { } b)
-        {
-            if (t.IsWhole && !IsWhole(right.Number)) t = Type(api.Double);
-            return (Cast(a, t), NumberOf(right.Number, t));
-        }
-        if (t.Name == b.Type.Name) return (a, b);
-        if (Floats(t, api) > 0 && Floats(b.Type, api) == 0) return (a, Spread(b, t));
-        if (Floats(b.Type, api) > 0 && Floats(t, api) == 0) return (Spread(a, b.Type), b);
-        // Two whole numbers in one that holds both; two fractions in the finer; one of each in a double.
-        t = Type(t.IsWhole && b.Type.IsWhole ? api.Long : api.Double);
-        return (Cast(a, t), Cast(b, t));
+        var t = CommonType(a.Type, right);
+        return (In(left, t), In(right, t));
     }
+
+    /// <summary>The type a value of type <paramref name="t"/> and another one, or a number, are both brought to.</summary>
+    TypeInfo CommonType(TypeInfo t, Part other)
+    {
+        if (other.Value is not { } value)
+        {
+            if (t.IsWhole && !IsHeld(t, other.Number)) return Type(IsHeld(Type(api.Long), other.Number) ? api.Long : api.Double);
+            return Class(t) == Sc.F32 && !float.IsFinite((float)other.Number) ? Type(api.Double) : t;
+        }
+        if (t.Name == value.Type.Name || value.Type == Module.Unknown || t == Module.Unknown) return t;
+        bool isVector = Floats(t, api) > 0;
+        if (isVector != Floats(value.Type, api) > 0) return isVector ? t : value.Type;
+        // Two whole numbers in one that holds both; two fractions in the finer; one of each in a double.
+        return Type(t.IsWhole && value.Type.IsWhole ? api.Long : api.Double);
+    }
+
+    /// <summary>Whether a number is whole, and one of those a whole type has.</summary>
+    static bool IsHeld(TypeInfo t, double number)
+    {
+        const int MostBits = 63;
+        double above = Math.Pow(2, Math.Min(t.IsSigned ? 8 * t.Size - 1 : 8 * t.Size, MostBits));
+        return number == Math.Floor(number) && number < above && number >= (t.IsSigned ? -above : 0);
+    }
+
+    /// <summary>A term as a value of a type, a number in each of a vector's floats.</summary>
+    Val In(Part part, TypeInfo t) => part.Value is not { } value ? NumberOf(part.Number, t) : Floats(t, api) > 0 && Floats(value.Type, api) == 0 ? Spread(value, t) : Cast(value, t);
 
     /// <summary>A vector with this number in each of its floats.</summary>
     Val Spread(Val number, TypeInfo t)

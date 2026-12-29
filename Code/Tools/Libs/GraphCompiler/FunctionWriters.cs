@@ -12,13 +12,20 @@ sealed partial class FunctionCompiler
     {
         bool inDoubles = row.Working.Count > 0 && api.Type(cat.WorkingType(f, n)) is { Kind: TypeKind.Float, Size: 8 };
         // In a node that works in doubles no value beside them is rounded to a float.
-        TypeInfo TypeOf(NodeSocket s) => Type(s.Type == SocketType.Float && inDoubles ? api.Double : cat.FindPin(f, n, s.Name, row.Out.Contains(s))!.Value.Type);
+        TypeInfo TypeOf(NodeSocket s) => Type(s.Type == SocketType.Float && inDoubles ? api.Double : cat.FindPin(f, n, s.Name, row.Out.Contains(s), false)!.Value.Type);
 
         var names = new Dictionary<string, Val>();
         foreach (var s in row.In)
-            if (s.Type != SocketType.Run) names[s.Name] = s.IsSelf && nodes.Into(n.Id, s.Name) == null ? Self() : Input(n, s.Name, TypeOf(s));
+            if (s.Type != SocketType.Run) names[s.Name] = s.IsSelf && cat.WireInto(f, n, s.Name) == null ? Self() : Input(n, s.Name, TypeOf(s));
         if (row.Runs) Ran(n);
         return WorkOut(row.Formula!, names, TypeOf(row.Out.First(s => s.Type != SocketType.Run)));
+    }
+
+    /// <summary>A node that runs and gives what its formula comes to, as its socket's type wherever it is read.</summary>
+    void Formulate(Node n, NodeKind row)
+    {
+        string gives = row.Out.First(s => s.Type != SocketType.Run).Name;
+        Give(n, gives, Cast(Formulated(n, row), Type(cat.FindPin(f, n, gives, true, false)!.Value.Type)));
     }
 
     INodeWriter WriterOf(NodeKind row) => cat.Nodes.Writer(row.Writer) ?? throw Error($"nothing here writes the code of {row.Kind}: \"{row.Writer}\" is not there");
@@ -51,7 +58,7 @@ sealed partial class FunctionCompiler
             if (way.Back != null) inner = new(conts++, code.LabelOf(way.Back), n.Id, k, way.Leave == null ? null : code.LabelOf(way.Leave));
             Then(() =>
             {
-                if (way.Output.Length > 0) Chain(n, way.Output, inner);
+                if (way.Output is { } output) Chain(n, output, inner);
                 else End(inner);
             }, Resume);
         }
@@ -73,14 +80,14 @@ sealed partial class FunctionCompiler
 
     internal Val InputOf(Node n, string pin, string? type)
     {
-        if (cat.FindPin(f, n, pin, false) is not { Exec: false } of) throw Error($"it has no input \"{pin}\"");
-        if (nodes.Into(n.Id, pin) == null && cat.IsSelfUnlessWired(n, pin)) return Self();
+        if (cat.FindPin(f, n, pin, false, false) is not { } of) throw Error($"it has no input \"{pin}\"");
+        if (cat.WireInto(f, n, pin) == null && cat.IsSelfUnlessWired(n, pin)) return Self();
         return Input(n, pin, (type ?? of.Type) is { Length: > 0 } name ? Type(name) : null);
     }
 
     internal void Gave(Node n, string pin, Val v)
     {
-        if (cat.FindPin(f, n, pin, true) is not { Exec: false } of) throw Error($"it has no output \"{pin}\"");
+        if (cat.FindPin(f, n, pin, true, false) is not { } of) throw Error($"it has no output \"{pin}\"");
         if (of.Type.Length > 0) v = Cast(v, Type(of.Type));
         Seen(n, pin, v);
         // Always copied: a writer may give one output in several places, and go past some.
@@ -128,8 +135,11 @@ sealed partial class FunctionCompiler
         return r;
     }
 
-    void CallEngine(FunctionInfo fn, List<Val> args, Val? r) =>
+    void CallEngine(FunctionInfo fn, List<Val> args, Val? r)
+    {
+        if (fn.TakesTime && running != null) waiting.Add(running);
         CallTo(fn.TakesTime ? Graph.Op.Await : Graph.Op.Call, m.Import(ImportKind.Function, fn.Name, Module.Signature(fn.Params.Select(p => p.Type), fn.Result)), args, r);
+    }
 
     void CallTo(Op op, uint target, List<Val> args, Val? r) =>
         Op(op, [target, r is { Type.Size: > 0 } given ? given : ImageFormat.None, args.Count, .. args]);

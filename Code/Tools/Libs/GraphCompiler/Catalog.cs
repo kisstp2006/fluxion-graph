@@ -44,19 +44,94 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
     FunctionIndex? IndexOf(Function f) => ReferenceEquals(f, indexed) ? index : null;
     Node? NodeIn(Function f, uint id) => IndexOf(f) is { } i ? i.Node(id) : f.Node(id);
     Link? Into(Function f, uint node, string pin) => IndexOf(f) is { } i ? i.Into(node, pin) : f.Into(node, pin);
+    Link? OutOf(Function f, uint node, string pin) => IndexOf(f) is { } i ? i.OutOf(node, pin) : f.OutOf(node, pin);
+
+    // ------------------------------------------------------------------ wires
+
+    /// <summary>The wire that feeds an input, the first where there are more: one that brings a value, or a run. What a function
+    /// takes may be called "in" as the socket of the run is, in a file made before that name was refused.</summary>
+    internal Link? WireInto(Function f, Node n, string pin, bool isRun = false)
+    {
+        var first = Into(f, n.Id, pin);
+        return first == null || !IsShared(f, n, pin, false) ? first : WireOf(f, l => l.To == new End(n.Id, pin), isRun);
+    }
+
+    /// <summary>The wire the run goes on along from an output.</summary>
+    internal Link? WireFrom(Function f, Node n, string pin)
+    {
+        var first = OutOf(f, n.Id, pin);
+        return first == null || !IsShared(f, n, pin, true) ? first : WireOf(f, l => l.From == new End(n.Id, pin), true);
+    }
+
+    Link? WireOf(Function f, Predicate<Link> isThere, bool isRun)
+    {
+        foreach (var l in f.Links)
+            if (isThere(l) && (PinsOf(f, l) is (not { Exec: false }, not { Exec: false })) == isRun) return l;
+        return null;
+    }
+
+    bool IsShared(Function f, Node n, string pin, bool output) => Socket(n, pin, output) is { Type: SocketType.Run } && FindPin(f, n, pin, output, false) != null;
+
+    /// <summary>The sockets a wire joins. Of two that share a name it is the one that goes with the wire's other end, and that of
+    /// the run where both do.</summary>
+    internal (Pin? Leaves, Pin? Enters) PinsOf(Function f, Link l)
+    {
+        var (from, to) = (NodeIn(f, l.From.Node), NodeIn(f, l.To.Node));
+        var leaves = from == null ? null : FindPin(f, from, l.From.Pin, true);
+        var enters = to == null ? null : FindPin(f, to, l.To.Pin, false);
+        if (leaves is { Exec: true } && enters is { Exec: false }) leaves = FindPin(f, from!, l.From.Pin, true, false) ?? leaves;
+        if (leaves is { Exec: false } && enters is { Exec: true }) enters = FindPin(f, to!, l.To.Pin, false, false) ?? enters;
+        return (leaves, enters);
+    }
 
     // ------------------------------------------------------------------ kinds
 
     /// <summary>A kind there is: one there is not - a newer one's, a missing plugin's - is kept, but has no pins of its own.</summary>
     public bool IsKnown(string kind) => Nodes.Find(kind) != null;
 
-    /// <summary>A node with no run pins, worked out where its value is wanted.</summary>
-    public bool IsPure(Node n) => Nodes.Find(n.Kind) is { } row && IsPure(row, n);
+    /// <summary>A node with no run pins, worked out where its value is wanted. A call of a function that has no effect is not
+    /// one while a run is wired to it, as it is where the function had an effect when the graph was made: it runs where it
+    /// stands.</summary>
+    public bool IsPure(Function f, Node n) => Nodes.Find(n.Kind) is { } row && IsPure(f, row, n);
 
-    bool IsPure(NodeKind row, Node n) => row.For == OfferedFor.Functions ? Api.Function(n.Member)?.Pure ?? false : !row.Runs;
+    bool IsPure(Function f, NodeKind row, Node n) => row.For == OfferedFor.Functions ? (Api.Function(n.Member)?.Pure ?? false) && !IsInRun(f, row, n) : !row.Runs;
+
+    bool IsInRun(Function f, NodeKind row, Node n)
+    {
+        foreach (var s in row.In)
+        {
+            if (s.Type != SocketType.Run || Into(f, n.Id, s.Name) == null) continue;
+            foreach (var l in f.Links)
+                if (l.To == new End(n.Id, s.Name) && ComesFromRun(f, l)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Whether a wire leaves a socket of the run, by the row of the node there and not by its pins, which may hang on
+    /// this very question for another call.</summary>
+    bool ComesFromRun(Function f, Link l) => NodeIn(f, l.From.Node) is { } from && Nodes.Find(from.Kind) is { } row &&
+        row.Out.Any(s => s.Type == SocketType.Run && (s.Each != SocketsFor.Itself || s.Name == l.From.Pin));
+
+    /// <summary>Whether a value is the same all through a call, if those it is worked out from are, and may be worked out before
+    /// anyone wants it: a whole number divided by nought would end the call. No text is: what is written of a thing may
+    /// change.</summary>
+    internal bool IsSteady(Function f, Node n)
+    {
+        var formula = Nodes.Find(n.Kind)?.Formula;
+        if (formula == null ? n.Kind is not ("literal" or "self" or "make" or "break" or "convert" or "reroute") : formula.IsFickle) return false;
+        foreach (var p in Pins(f, n))
+            if (Api.Type(p.Type) is not { } t || Api.KeepsText(t) || formula is { Divides: true } && t.IsWhole) return false;
+        return true;
+    }
 
     /// <summary>A node an editor may draw as its symbol alone: math, a comparison, logic.</summary>
     public bool IsOperator(string kind) => Nodes.Find(kind) is { Symbol.Length: > 0 };
+
+    /// <summary>Whether a run that comes in there only starts the node over, and goes no further.</summary>
+    internal bool StartsOver(Node n, string pin) => Socket(n, pin, false) is { Ends: true };
+
+    /// <summary>The input that starts it over.</summary>
+    internal string StartingOver(Node n) => Nodes.Find(n.Kind)?.In.FirstOrDefault(s => s.Ends)?.Name ?? "";
 
     /// <summary>What colours a node's header.</summary>
     public string CategoryOf(string kind) => Nodes.Find(kind)?.Colour ?? "Other";
@@ -67,7 +142,12 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
     /// <summary>Whether an input no wire feeds is the thing the graph is on, whatever value is set on it.</summary>
     public bool IsSelfUnlessWired(Node n, string pin) =>
         Socket(n, pin, false) is { IsSelf: true } ||
-        pin == OfMethod && n.Kind == "call" && Api.Function(n.Member) is { Class: { Length: > 0 } owner } && Api.Classes.GetValueOrDefault(owner) is { IsOfThings: true };
+        n.Kind == "call" && Api.Function(n.Member) is { } function && IsOwnThing(function, pin);
+
+    /// <summary>Whether what a function takes there is the thing the graph is on, unless it is told of another: what a method of a
+    /// thing is of, and what the engine says is so.</summary>
+    bool IsOwnThing(FunctionInfo function, string pin) =>
+        pin == OfMethod && Api.Classes.GetValueOrDefault(function.Class) is { IsOfThings: true } || function.Params.Any(p => p.IsOwn && p.Name == pin);
 
     /// <summary>The row's socket of a name, if it has one with a name of its own.</summary>
     internal NodeSocket? Socket(Node n, string name, bool output) => Nodes.Find(n.Kind) is { } row ? Socket(row, name, output) : null;
@@ -92,7 +172,7 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
     {
         if (Nodes.Find(n.Kind) is not { } row) return [];
         var pins = new List<Pin>(row.In.Count + row.Out.Count);
-        bool isPure = IsPure(row, n);
+        bool isPure = IsPure(f, row, n);
         foreach (var s in row.In) Add(s, false);
         foreach (var s in row.Out) Add(s, true);
         return pins;
@@ -150,6 +230,14 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
     {
         foreach (var p in Pins(f, n))
             if (p.Name == name && p.Output == output) return p;
+        return null;
+    }
+
+    /// <summary>The same where a socket of the run and one of a value share the name.</summary>
+    internal Pin? FindPin(Function f, Node n, string name, bool output, bool isRun)
+    {
+        foreach (var p in Pins(f, n))
+            if (p.Name == name && p.Output == output && p.Exec == isRun) return p;
         return null;
     }
 
@@ -247,7 +335,7 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
     string OutputType(Function f, Node n, string pin)
     {
         if (Nodes.Find(n.Kind) is not { } row) return "";
-        if (Socket(row, pin, true) is { } s) return s.Type == SocketType.Run ? "" : TypeOf(f, n, s);
+        if (Socket(row, pin, true) is { Type: not SocketType.Run } s) return TypeOf(f, n, s);
         // Not by its pins: those of a run may be the cases of a type that is asked for just now.
         foreach (var each in row.Out)
             if (each.Each != SocketsFor.Itself && each.Type != SocketType.Run)
@@ -333,14 +421,14 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
     string? firstVector;
     string FirstVector => firstVector ??= Api.Types.Values.FirstOrDefault(t => FunctionCompiler.Floats(t, Api) > 0)?.Name ?? "";
 
-    static bool IsNumber(TypeInfo t) => t.IsWhole || t.Kind == TypeKind.Float && t.Size is 4 or 8;
+    bool IsNumber(TypeInfo t) => (t.IsWhole || t.Kind == TypeKind.Float && t.Size is 4 or 8) && !IsHandle(t.Name);
 
     /// <summary>Whether a node of the kind works in this type.</summary>
     internal bool Takes(NodeKind row, string type) => Api.Type(type) is { } t && row.Of.Any(of => of switch
     {
         "any" => true,
         "number" => IsNumber(t),
-        "whole" => t.Kind == TypeKind.Int && t.IsWhole,
+        "whole" => t.Kind == TypeKind.Int && IsNumber(t),
         "enum" => t.Kind == TypeKind.Enum && t.IsWhole,
         "float" => t.Kind == TypeKind.Float && IsNumber(t),
         "vector" => FunctionCompiler.Floats(t, Api) > 0,
@@ -351,7 +439,7 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
     });
 
     /// <summary>Whether it is a handle, to a thing or to a list: a number in the VM, but none to work with.</summary>
-    bool IsHandle(string type) => type.Length > 0 && type == Api.Handle || Api.List(type) != null;
+    internal bool IsHandle(string type) => type.Length > 0 && type == Api.Handle || Api.List(type) != null;
 
     /// <summary>Whether a value of type from may go into a pin of type to: the same, or numbers the compiler converts.</summary>
     public bool Fits(string from, string to)
@@ -362,14 +450,19 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
         return Number(Api.Type(from)) && Number(Api.Type(to));
     }
 
-    /// <summary>What an input left unset is given, as the API, the graph's function or the kind's row says it, or null.</summary>
-    public JsonNode? DescribedDefault(Node n, string pin) => n.Kind switch
+    /// <summary>What an input left unset is given, as the API, the graph's function or the kind's row says it, or null: a copy,
+    /// to be put in a graph.</summary>
+    public JsonNode? DescribedDefault(Node n, string pin) => (n.Kind switch
     {
         "call" or "graph.call" or "message.say" => Callee(n).Params.Find(p => p.Name == pin).Default,
         "component.set" when pin == "value" => Api.Field(n.Member)?.Default,
         "make" => Api.Type(n.Type)?.Fields.Find(field => field.Name == pin)?.Default,
         _ => Socket(n, pin, false)?.Default,
-    };
+    })?.DeepClone();
+
+    /// <summary>Whether what is set on a node by this name is the node's own setting and no input's value: the pattern of a
+    /// text.</summary>
+    internal bool IsSetting(Node n, string name) => Nodes.Find(n.Kind) is { Settings.Count: > 0 } row && row.Settings.Any(s => s.Name == name);
 
     /// <summary>What an input no link feeds starts as in the editor: a number, a bool, an enum's name for nought, or an array of a
     /// record's, with what a new one has in them.</summary>
