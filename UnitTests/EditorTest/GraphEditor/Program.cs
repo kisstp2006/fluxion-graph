@@ -52,7 +52,7 @@ static unsafe class Program
         {
             var f = new Function { Name = name, Kind = kind };
             File.Functions.Add(f);
-            f.Add("entry");
+            Node(f, "entry", 0, 0);
             return f;
         }
 
@@ -75,6 +75,8 @@ static unsafe class Program
     static Node Node(Function f, string kind, float x, float y, string member = "")
     {
         var n = f.Add(kind, x, y);
+        // The next number and not any, so that the tests can say which node they mean.
+        n.Id = (uint)f.Nodes.Count;
         n.Member = member;
         return n;
     }

@@ -19,12 +19,14 @@ easy to work on; what runs it is C, where it is fast.
 ## A graph
 
 A `.fxgraph` file is JSON: the graph's **variables**, one copy on each
-object it is on, and its **functions**, each a graph of nodes:
+object it is on, the **messages** it says to whoever is joined to it, and its
+**functions**, each a graph of nodes:
 
 - a **hook** is one the engine calls (`update`, `ready`): its parameters
   and result are the hook's;
 - a **handler** is called with an event's payload;
-- any other function is the graph's own, which its nodes call.
+- any other function is the graph's own, which its nodes call; one marked
+  `connectable` is offered to messages of others too.
 
 A node is either an **action**, run in order along the links of its run
 pins - a set, a call, a branch, a loop, a wait - or **pure**, worked out
@@ -46,9 +48,20 @@ a comment is kept as well, and written back as it was.
    "links": [{"from": {"node": 1, "pin": "then"}, "to": {"node": 4, "pin": "in"}},
              {"from": {"node": 2, "pin": "value"}, "to": {"node": 3, "pin": "a"}},
              {"from": {"node": 1, "pin": "dt"}, "to": {"node": 3, "pin": "b"}},
-             {"from": {"node": 3, "pin": "value"}, "to": {"node": 4, "pin": "value"}}],
-   "next_id": 5}]}
+             {"from": {"node": 3, "pin": "value"}, "to": {"node": 4, "pin": "value"}}]}]}
 ```
+
+A node's number is any below 2^31 that no other of its function has, and a new one
+gets one at random (`Function.NewId`): in two branches of a project new nodes hardly
+ever have the same. Beside what stands above, a variable may have `hints` for who
+shows it, a parameter a `default`, a comment a `color`, and a graph `messages`:
+`{"name": "Opened", "params": [{"name": "how far", "type": "float", "default": 90}]}`.
+Names are any words but for a dot and a quote; `GraphNames.Fault` says what is wrong
+with a new one.
+
+`GraphFile.Parse` throws one thing, a `GraphFormatException` with its line and column,
+for text that is no graph at all. Whatever else is wrong in a file is in
+`GraphFile.Faults`, the rest of it is read, and compiling tells them among its problems.
 
 A thing's **components** are reached by nodes of their own, made from what the
 engine describes of them:
@@ -74,14 +87,15 @@ What a kind of node is, a row of a file says: [`nodes.json`](Code/Tools/Libs/Gra
 for the library's own. Most are a formula, and nothing else:
 
 ```json
-{ "kind": "math.lerp", "title": "Mix", "group": "Math", "icon": "slidersH", "words": "lerp blend between", "of": ["float", "vector"],
-  "in": [ { "name": "a" }, { "name": "b" }, { "name": "t", "type": "float", "default": 0.5 } ], "out": [ { "name": "value" } ],
+{ "kind": "math.lerp", "title": "Mix", "group": "Maths", "colour": "Math", "icon": "sliders", "words": "lerp blend between", "of": ["float", "vector"],
+  "in": [ { "name": "a" }, { "name": "b" }, { "name": "t", "type": "float", "title": "Part", "default": 0.5 } ], "out": [ { "name": "value", "title": "Result" } ],
   "is": "a + (b - a) * t" }
 ```
 
 A socket without a type is of the one the node works in: that of the first wired
 input that `of` takes (`number`, `whole`, `float`, `vector`, `bool`, `enum`,
-`text`, `any`), or a float. A formula has the inputs' names, numbers, `+ - * / %`,
+`text`, `thing`, `list`, `any`), or a float. A socket's `name` is what files say, its `title` what is
+shown. A formula has the inputs' names, numbers, `+ - * / %`,
 comparisons, `&& || !`, `condition ? this : that` with only the one worked out,
 steps before the outcome (`far = length(b - a); far < 1`), `pi`, and `min max abs
 sqrt floor ceil round sign dot length sin cos tan asin acos atan atan2 exp log pow
@@ -133,12 +147,39 @@ before, by which older graphs still find it; and `"nodes"` are rows like the abo
   "nodes": [ { "kind": "engine.half", "title": "Half", "of": ["float"], "in": [ { "name": "a" } ], "out": [ { "name": "value" } ], "is": "a / 2" } ] }
 ```
 
+The classes of a game's own scripts are described with `"script": true` and their
+`fields`, each read by a method `get_<name>` and set by `set_<name>`: those are the nodes
+`script.get` and `script.set`, and a call of a method is of the graph's own thing until
+another is wired. An event with `"send": "function"` can be sent to one thing. Lists are
+types the engine holds, named by `"lists": [ { "type": "FloatList", "item": "float" } ]`
+and worked with by functions called after the type: `FloatList.count`, `.at`, `.add`,
+`.remove`, `.has`, and for *For each* `.taken` and `.done`, a copy taken as the loop starts
+and given back as it ends.
+
 Some nodes have more set on them than their inputs, which the row's `settings`
 name: the number of ways of a *Sequence*, *One after another* or *At random* is
 the node's `member`; the cases of *Choose* are the list `cases` among its values -
 for an enum, by the names of its members, all of them until some are given; the
 `pattern` of *Join texts*, `"{name}: {time:1}"`, has a socket for each name, and
 the number is how many digits stand behind the point.
+
+## Shown
+
+`Catalog` tells an editor all it draws, so that it needs no node's name in its code:
+
+```csharp
+var catalog = new Catalog(api, file);
+var look = catalog.Look(function, node);                     // title, group, family, icon, doc, and its sockets:
+foreach (var s in look.Inputs) Console.WriteLine($"{s.Title}: {s.Type}, {s.Default}, one of {string.Join(", ", s.Choices)}");
+
+var offers = catalog.Entries(function, new End(node.Id, "value"), fromOutput: true);   // what fits a wire's end, best first
+var added = offers[0].Make(function, x, y);                  // wired at offers[0].Pin
+```
+
+`Beginnings` are the hooks and messages a function can begin with, `Between` the node to
+put between two types that do not fit, and `SuitsBetween` how well a wire goes between two
+nodes. `NodeLook.Id` and `Entry.Id` stay the same whatever a node is titled, for words in
+another language.
 
 ## Compiled
 
@@ -188,6 +229,11 @@ Instance on_door = vm.instance(door, entity)!;
 host.call_hook(door, update, (void*)on_door, { &dt })!;
 ```
 
+A `Problem` names its function, its node and its pin or wire, and `Repair` says what
+mends it where that is clear: take the wire off, give one of two nodes a new number, use
+the name something has now, put a value back. Several graphs may be compiled at once, each
+on a thread of its own.
+
 ## Watched
 
 A graph compiled with `watched` has marks in its code, which tell an editor
@@ -214,8 +260,8 @@ the call, as an error at the node. In C it is `fx_graph_set_watch`,
 
 ## Said
 
-A graph has messages of its own, which its image lists with their values' names
-and types. What it says is told to the host at once, in the middle of the call:
+A graph has messages of its own, which its image lists with their values' names,
+types and defaults. The node `message.say` says one, which is told to the host at once, in the middle of the call:
 
 ```csharp
 vm.Said += said =>
@@ -328,6 +374,10 @@ in its `Outcome`.
 | a wait and its resume | 41.7 ns |
 | an image loaded and verified | 7.1 us |
 
+A graph of two thousand nodes compiles in 15 to 29 ms at best, on one thread, while
+other programs kept the computer busy, and its file is read in 14 to 20 ms. In the
+middle of sixty runs compiling took 42 to 46 million of the processor's cycles.
+
 A tick goes over every call that waits: ten thousand of them, none due, took
 0.03 to 0.05 ms, timed while other programs kept the computer busy. When a C#
 host is asked for each whether it may run it took 0.10 to 0.12 ms at best and
@@ -372,7 +422,7 @@ editor are plain C#. Their dependencies are fetched by the build.
 | Folder | What is in it |
 | --- | --- |
 | `UnitTests/CoreTest/Graph/` | The C and C3 tests, on images laid out by hand; all that waits, by itself and at random beside a list of what must go on when; components and their fields; marks; messages; text, sines and chance; and twenty thousand images broken at random. |
-| `UnitTests/ToolsTest/GraphCompiler/` | An API given from C#, a graph built, written and read back, compiled, loaded and run: hooks, a loop, a handler, a wait, a method on its object, vectors, an error at its node, marks, a reload. Components' fields, and what is told of a watched graph, in its order. Each kind of node run, by a table of what it comes to; a plugin's rows and writers, and broken ones. Rings, thousands of nodes in a row, broken files, numbers of every size against C#, every problem at once, and three thousand graphs put together at random, those that compile loaded and run, what they wait for coming or not, and doing the same with marks as without. |
+| `UnitTests/ToolsTest/GraphCompiler/` | An API given from C#, a graph built, written and read back, compiled, loaded and run: hooks, a loop, a handler, a wait, a method on its object, vectors, an error at its node, marks, a reload. Components' fields, and what is told of a watched graph, in its order. Each kind of node run, by a table of what it comes to; a plugin's rows and writers, and broken ones. What an editor is told of the nodes, and what mends a problem. Messages said and heard. Rings, thousands of nodes in a row, broken files, numbers of every size against C#, every problem at once, and a thousand graphs put together at random, those that compile loaded and run, what they wait for coming or not, and doing the same with marks as without. |
 | `UnitTests/EditorTest/GraphEditor/` | The editor without a window: frames read back as commands, and the pointer and keys acting on a graph. |
 | `Tools/Bench/` | The benchmark. |
 
