@@ -114,6 +114,8 @@ typedef struct component {
     const fx_reflect_field *property;
     uint32_t text_first, text_count;
     bool settable;
+    /* A field that is copied as it is: no property, and no text in it. */
+    bool plain;
 } component;
 
 /* Some of the unit's texts. */
@@ -836,6 +838,7 @@ static bool resolve_component(checker *c, component *out, const char *name, size
     out->text_first = c->u->text_count;
     if (!text_places(c, t, 0)) return false;
     out->text_count = c->u->text_count - out->text_first;
+    out->plain = !out->property && !out->text_count;
     return true;
 }
 
