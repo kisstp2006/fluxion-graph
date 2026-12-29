@@ -91,14 +91,19 @@ public sealed partial class Catalog
         {
             case OfferedFor.Functions:
                 if (Api.Function(member) is not { } fn) return InWords(member);
-                return fn.Node.Title.Length > 0 ? fn.Node.Title : IsScript(fn.Class) ? fn.Name : InWords(fn.Name);
+                return fn.Node.Title.Length > 0 ? fn.Node.Title : IsScript(fn.Class) ? WithItsClass(fn.Name) : InWords(fn.Name);
             case OfferedFor.Events or OfferedFor.Sends: return Api.Event(member) is { Node.Title: { Length: > 0 } title } ? title : member;
             case OfferedFor.Components: return ComponentInWords(member);
             case OfferedFor.Fields or OfferedFor.FieldsToSet:
                 return Api.Field(member) is { } field ? $"{ComponentInWords(field.Component.Name)} {PathInWords(field.Path)}" : member;
+            case OfferedFor.ScriptFields or OfferedFor.ScriptFieldsToSet:
+                return Api.FieldOfScript(member) is { } own ? own.Node.Title.Length > 0 ? own.Node.Title : WithItsClass(own.FullName) : member;
             default: return member;
         }
     }
+
+    /// <summary>"Shed.Door.Open" without what the class lies in: "Door.Open".</summary>
+    static string WithItsClass(string name) => string.Join('.', name.Split('.')[^2..]);
 
     string ComponentInWords(string name) => Api.Component(name) is { Node.Title: { Length: > 0 } title } ? title : name;
 
@@ -201,7 +206,7 @@ public sealed partial class Catalog
             string own = isRun ? "" : TypeOf(f, n, s);
             if (own.Length == 0 && s.IsOptional) continue;
             string title = s.Title.Replace("{member}", MemberInWords(row, n.Member)).Replace("{field}", FieldInWords(row, n.Member)).Replace("{type}", TypeInWords(n.Type));
-            looks.Add(LookOf(n, mark, s.Name, title, own, isRun, output, false) with { Doc = s.Doc, Kind = s.Type == SocketType.Member ? KindOf(row, n.Member) : "", Endings = s.Type == SocketType.Member ? EndingsOf(row, n.Member) : [] });
+            looks.Add(LookOf(n, mark, s.Name, title, own, isRun, output, false) with { Doc = s.Doc, Kind = s.Type == SocketType.Member ? KindOf(row, n.Member) : s.Type == SocketType.Result && n.Kind == "call" ? Api.Function(n.Member)?.ResultKind ?? "" : "", Endings = s.Type == SocketType.Member ? EndingsOf(row, n.Member) : [] });
         }
         return looks;
     }
@@ -234,7 +239,7 @@ public sealed partial class Catalog
         SocketsFor.Cases => Api.Type(WorkingType(f, n))?.Kind == TypeKind.Enum ? InWords(name) : name,
         SocketsFor.Names => name,
         // The graph's own are called what a person called them.
-        SocketsFor.Parameters when n.Kind == "graph.call" => name,
+        SocketsFor.Parameters when n.Kind is "graph.call" or "message.say" => name,
         SocketsFor.OwnParameters when f.Kind == FunctionKind.Function => name,
         SocketsFor.OwnParameters when f.Kind == FunctionKind.Handler => Api.Event(f.Event)?.Node.Sockets.GetValueOrDefault(name) ?? "With",
         SocketsFor.OwnParameters => Api.Hooks.GetValueOrDefault(f.Name)?.Node.Sockets.GetValueOrDefault(name) ?? InWords(name),
@@ -245,7 +250,7 @@ public sealed partial class Catalog
     string FieldInWords(NodeKind row, string member) => row.For switch
     {
         OfferedFor.Fields or OfferedFor.FieldsToSet when Api.Field(member) is { } field => InWords(PathInWords(field.Path)),
-        OfferedFor.ScriptFields or OfferedFor.ScriptFieldsToSet when Api.FieldOfScript(member) is { } field => InWords(field.Name),
+        OfferedFor.ScriptFields or OfferedFor.ScriptFieldsToSet when Api.FieldOfScript(member) is { } field => field.Node.Title.Length > 0 ? field.Node.Title : InWords(field.Name),
         _ => member,
     };
 
@@ -275,11 +280,11 @@ public sealed partial class Catalog
 
     NodeMark MarkOf(NodeKind row, string member) => row.For switch
     {
-        OfferedFor.Functions => Api.Function(member)?.Node,
+        OfferedFor.Functions => Api.Function(member) is { } fn ? fn.Node.Of(Api.Classes.GetValueOrDefault(fn.Class)) : null,
         OfferedFor.Events or OfferedFor.Sends => Api.Event(member)?.Node,
         OfferedFor.Components => Api.Component(member)?.Node,
         OfferedFor.Fields or OfferedFor.FieldsToSet => Api.Field(member)?.Component.Node,
-        OfferedFor.ScriptFields or OfferedFor.ScriptFieldsToSet => Api.FieldOfScript(member) is { } field ? Api.Classes[field.Class].Node : null,
+        OfferedFor.ScriptFields or OfferedFor.ScriptFieldsToSet => Api.FieldOfScript(member) is { } field ? field.Node.Of(Api.Classes[field.Class]) : null,
         _ => null,
     } ?? NoMark;
 
@@ -296,6 +301,7 @@ public sealed partial class Catalog
             OfferedFor.Variables => File.Variable(member)?.Doc,
             OfferedFor.Locals => f.Locals.Find(l => l.Name == member)?.Doc,
             OfferedFor.GraphFunctions => File.Function(member)?.Doc,
+            OfferedFor.Messages => File.Message(member)?.Doc,
             _ => null,
         };
         return own is { Length: > 0 } ? own : row.Doc;
@@ -320,7 +326,7 @@ public sealed partial class Catalog
 
     NodeOrigin OriginOf(NodeKind row, string member) => row.For switch
     {
-        OfferedFor.Variables or OfferedFor.Locals or OfferedFor.GraphFunctions => NodeOrigin.Graph,
+        OfferedFor.Variables or OfferedFor.Locals or OfferedFor.GraphFunctions or OfferedFor.Messages => NodeOrigin.Graph,
         OfferedFor.ScriptFields or OfferedFor.ScriptFieldsToSet => NodeOrigin.Script,
         OfferedFor.Functions => Api.Function(member) is { } fn && IsScript(fn.Class) ? NodeOrigin.Script : NodeOrigin.Engine,
         OfferedFor.Components or OfferedFor.Fields or OfferedFor.FieldsToSet or OfferedFor.Events or OfferedFor.Sends => NodeOrigin.Engine,

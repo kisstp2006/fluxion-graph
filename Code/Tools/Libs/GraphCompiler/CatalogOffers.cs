@@ -90,6 +90,7 @@ public sealed partial class Catalog
             OfferedFor.Records => EachType(Api.Types.Values.Where(t => t.Kind == TypeKind.Record && t.Fields.Count > 0).Select(t => t.Name)),
             OfferedFor.Functions => Each(Api.AllFunctions().Where(Api.IsOffered).Select(fn => fn.Name)),
             OfferedFor.GraphFunctions => Each(File.Functions.Where(g => g.Kind == FunctionKind.Function).Select(g => g.Name)),
+            OfferedFor.Messages => Each(File.Messages.Select(m => m.Name)),
             OfferedFor.Events => Api.Events.Values.SelectMany(e => rows.Where(row => row.For != OfferedFor.Sends || e.Send.Length > 0).Select(row => EntryOf(f, row, e.Name))),
             OfferedFor.ScriptFields => Api.Classes.Values.SelectMany(c => c.Fields).SelectMany(field =>
                 rows.Where(row => row.For == OfferedFor.ScriptFields || field.CanSet).Select(row => EntryOf(f, row, field.FullName))),

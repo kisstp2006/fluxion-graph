@@ -287,11 +287,11 @@ sealed unsafe partial class SoundTests
     }
 
     /// <summary>The id of a file is text in a graph's file, with a scheme before it or without, and its bytes in the code.</summary>
-    static void IdsOfFilesTest()
+    void IdsOfFilesTest()
     {
         var api = ApiDescription.Parse("""
-            { "handle": "ulong", "functions": [ { "name": "Sound.play", "params": [ { "name": "sound", "type": "FileId", "endings": ["wav", "ogg"] } ] } ], "hooks": [ { "name": "run" } ],
-              "types": [ { "name": "Uuid", "kind": "record", "size": 16, "alignment": 8, "fields": [ { "name": "A", "type": "ulong", "offset": 0 }, { "name": "B", "type": "ulong", "offset": 8 } ] },
+            { "handle": "thing", "functions": [ { "name": "Sound.play", "params": [ { "name": "sound", "type": "FileId", "endings": ["wav", "ogg"] } ] } ], "hooks": [ { "name": "run" } ],
+              "types": [ { "name": "thing", "kind": "int", "size": 8, "alignment": 8, "bits": 64 }, { "name": "ulong", "kind": "int", "size": 8, "alignment": 8, "bits": 64 }, { "name": "Uuid", "kind": "record", "size": 16, "alignment": 8, "fields": [ { "name": "A", "type": "ulong", "offset": 0 }, { "name": "B", "type": "ulong", "offset": 8 } ] },
                          { "name": "FileId", "kind": "record", "size": 16, "alignment": 8, "fields": [ { "name": "Uuid", "type": "Uuid", "offset": 0 } ] } ] }
             """);
         const string Id = "0197c0de-1234-7abc-8def-0123456789ab";
@@ -310,6 +310,29 @@ sealed unsafe partial class SoundTests
         foreach (string text in new[] { "uid://" + Id, Id }) Check(Made(text, out _).AsSpan().IndexOf(bytes) >= 0, text);
         Check(Made("", out _) != null && Made(null, out _) != null, "none");
         Check(Made("door.wav", out var wrong) == null && wrong.Problems is [{ Pin: "sound" } problem] && problem.Message.Contains("not a FileId"), "what is no id");
+    }
+
+    /// <summary>What the engine's description says of its fields and files: which are its own, what a handle is of, and a field's own
+    /// title.</summary>
+    void MarksOfTheEngineTest()
+    {
+        var api = ApiDescription.Parse("""
+            { "handle": "thing", "functions": [ { "name": "Pictures.Load", "params": [], "result": "thing", "result_kind": "Picture" } ],
+              "types": [ { "name": "thing", "kind": "int", "size": 8, "alignment": 8, "bits": 64 }, { "name": "int", "kind": "int", "size": 4, "alignment": 4, "bits": 32, "signed": true },
+                         { "name": "Paint", "kind": "record", "size": 8, "alignment": 4, "fields": [ { "name": "Coats", "type": "int", "offset": 0 }, { "name": "Drips", "type": "int", "offset": 4, "hidden": true } ] } ],
+              "components": [ { "name": "Paint", "type": "Paint" } ],
+              "classes": [ { "name": "Shed.Door", "type": "Shed.Door", "script": true, "node": { "group": "Doors", "icon": "doorOpen" },
+                             "methods": [ { "name": "Open", "params": [] }, { "name": "get_Strength", "params": [], "result": "int" }, { "name": "get_Mood", "params": [], "result": "int" } ],
+                             "fields": [ { "name": "Strength", "type": "int", "node": { "title": "How strong" } }, { "name": "Mood", "type": "int", "node": { "icon": "heart" } } ] } ] }
+            """);
+        var g = Graph();
+        var f = Hook(g, out _);
+        var catalog = new Catalog(api, g);
+        Check(catalog.Look(f, Node(f, "call", "Pictures.Load")).Outputs.Single(s => s.Name == "value").Kind == "Picture", "what a function gives a handle of");
+        var entries = catalog.Entries(f).ToList();
+        Check(entries.Where(e => e.Kind == "component.get").Select(e => e.Title).SequenceEqual(["Paint coats"]), "none for what is the engine's own");
+        string scripts = string.Join(", ", entries.Where(e => e.Origin == NodeOrigin.Script).Select(e => $"{e.Title} ({e.Category}, {e.Icon})"));
+        Check(scripts == "Door.Open (Doors, doorOpen), How strong (Doors, doorOpen), Door.Mood (Doors, heart)", scripts);
     }
 
     /// <summary>Many graphs at once with one description, each the same as alone.</summary>

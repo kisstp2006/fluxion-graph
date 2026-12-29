@@ -19,6 +19,8 @@ public sealed record FieldInfo(string Name, string Type, int Offset)
     public string Kind { get; init; } = "";
     /// <summary>For the id of a file, the endings such a file may have, as "wav"; none where any will do.</summary>
     public IReadOnlyList<string> Endings { get; init; } = [];
+    /// <summary>The engine's own: no node is offered for it.</summary>
+    public bool Hidden { get; init; }
     /// <summary>What it was called before.</summary>
     internal IReadOnlyList<string>? Former { get; init; }
 
@@ -57,6 +59,9 @@ public sealed record NodeMark(string Title = "", string Group = "", string Icon 
 {
     /// <summary>What its sockets are called, by their names, where that is not the name in words.</summary>
     public IReadOnlyDictionary<string, string> Sockets { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>With the group and the icon of the class it is of, where it has none of its own.</summary>
+    internal NodeMark Of(ClassInfo? owner) => owner == null ? this : this with { Group = Group.Length > 0 ? Group : owner.Node.Group, Icon = Icon.Length > 0 ? Icon : owner.Node.Icon };
 }
 
 public sealed record FunctionInfo(string Name, string Doc, List<ParamInfo> Params, string Result, uint Flags)
@@ -64,6 +69,8 @@ public sealed record FunctionInfo(string Name, string Doc, List<ParamInfo> Param
     /// <summary>The class a method is of; its handle is its first parameter.</summary>
     public string Class { get; init; } = "";
     public NodeMark Node { get; init; } = new();
+    /// <summary>For a handle to an asset, the kind of what it gives.</summary>
+    public string ResultKind { get; init; } = "";
     /// <summary>What it takes, as what a function of the graph's own does.</summary>
     internal List<Param> Given { get; } = [.. Params.Select(p => new Param(p.Name, p.Type, p.Default))];
     /// <summary>One with no effect: a node of it has no run pins, and is worked out where its value is wanted.</summary>
@@ -103,6 +110,7 @@ public sealed record ScriptField(string Class, string Name, string Type, string 
     public bool CanSet { get; init; }
     public string Kind { get; init; } = "";
     public IReadOnlyList<string> Endings { get; init; } = [];
+    public NodeMark Node { get; init; } = new();
     /// <summary>"Night.power".</summary>
     public string FullName => Class + "." + Name;
     internal string Getter => $"{Class}.{Get}{Name}";
@@ -205,10 +213,11 @@ public sealed class ApiDescription
     /// <summary>Whether a palette offers a call of it: not of those that nodes of other kinds stand for.</summary>
     public bool IsOffered(FunctionInfo function) => !hidden.Contains(function.Name);
 
-    /// <summary>The fields and properties of a component that a graph can hold the values of.</summary>
+    /// <summary>The fields and properties of a component that a graph can hold the values of, without those the engine keeps to
+    /// itself.</summary>
     public IEnumerable<ComponentField> FieldsOf(ComponentInfo component) =>
         Type(component.Type) is not { } record ? [] :
-        record.Fields.Concat(record.Properties).Select(field => Field(component, field.Name)).OfType<ComponentField>();
+        record.Fields.Concat(record.Properties).Where(field => !field.Hidden).Select(field => Field(component, field.Name)).OfType<ComponentField>();
 
     /// <summary>A component's field by both names, "Light.energy" or "Light.position.x"; null when there is none, or one a
     /// graph cannot hold: a list, single bits.</summary>
@@ -267,7 +276,8 @@ public sealed class ApiDescription
             {
                 var field = new FieldInfo(GraphFile.Str(f, "name"), GraphFile.Str(f, "type"), Number(f, "offset"))
                 {
-                    ReadOnly = IsSet(f, "read_only"), Property = IsSet(f, "property"), Kind = GraphFile.Str(f, "kind"), Endings = NodeKind.Strings(f, "endings"), Former = NodeKind.Strings(f, "former") is { Count: > 0 } former ? former : null,
+                    ReadOnly = IsSet(f, "read_only"), Property = IsSet(f, "property"), Hidden = IsSet(f, "hidden"), Kind = GraphFile.Str(f, "kind"),
+                    Endings = NodeKind.Strings(f, "endings") is { Count: > 0 } endings ? endings : Array.Empty<string>(), Former = NodeKind.Strings(f, "former") is { Count: > 0 } former ? former : null,
                 };
                 if (field.Property) t.Properties.Add(field);
                 else if (f.TryGetProperty("offset", out _) && !f.TryGetProperty("bit_size", out _)) t.Fields.Add(field);
@@ -331,7 +341,10 @@ public sealed class ApiDescription
         var fields = new List<ScriptField>();
         foreach (var x in GraphFile.Items(e, "fields"))
         {
-            var field = new ScriptField(name, GraphFile.Str(x, "name"), GraphFile.Str(x, "type"), GraphFile.Str(x, "doc")) { Kind = GraphFile.Str(x, "kind"), Endings = NodeKind.Strings(x, "endings") };
+            var field = new ScriptField(name, GraphFile.Str(x, "name"), GraphFile.Str(x, "type"), GraphFile.Str(x, "doc"))
+            {
+                Kind = GraphFile.Str(x, "kind"), Endings = NodeKind.Strings(x, "endings"), Node = Mark(x),
+            };
             if (!methods.ContainsKey(field.Getter)) continue;
             field = field with { CanSet = methods.ContainsKey(field.Setter) };
             fields.Add(field);
@@ -393,7 +406,7 @@ public sealed class ApiDescription
         if (self != null) ps.Insert(0, new("self", self));
         string name = GraphFile.Str(e, "name");
         return new(owner.Length > 0 ? owner + "." + name : name, GraphFile.Str(e, "doc"), ps, GraphFile.Str(e, "result"),
-                   e.TryGetProperty("flags", out var fl) ? fl.GetUInt32() : 0) { Class = owner, Node = Mark(e) };
+                   e.TryGetProperty("flags", out var fl) ? fl.GetUInt32() : 0) { ResultKind = GraphFile.Str(e, "result_kind"), Class = owner, Node = Mark(e) };
     }
 
     static List<ParamInfo> Params(JsonElement e) =>

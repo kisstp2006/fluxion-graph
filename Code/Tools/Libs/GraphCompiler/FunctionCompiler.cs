@@ -56,8 +56,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
     /// <summary>How often a node is gone over once a problem was found: on some ways to it more may be wrong than on others, but no
     /// code is kept, so not on each of thousands.</summary>
     const int MostTimesInVain = 8;
-    /// <summary>The most arguments the VM passes.</summary>
-    const int MostParams = 32;
+    const int MostParams = Module.MostParams;
 
     readonly Catalog cat = m.Catalog;
     readonly ApiDescription api = m.Catalog.Api;
@@ -157,10 +156,14 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
         }
         flow = new(cat, f, nodes, entries[0]);
         var slots = new List<Val>();
+        var named = new List<ParamImage>();
         foreach (var p in ps)
         {
             var v = Alloc(TypeOrTell(p.Type, p.Name));
             slots.Add(v);
+            if (v.Type != Module.Unknown)
+                try { named.Add(m.Told(p)); }
+                catch (CompileError e) { Tell(0, $"{p.Name}: {e.Words}"); }
             if (!outputs.TryAdd(new(entries[0].Id, p.Name), v)) Tell(0, $"takes two values called {p.Name}");
         }
         LayLocals();
@@ -187,9 +190,14 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             if (l.Pc < 0 && l.Patches.Count > 0) throw new InvalidOperationException("a jump to nowhere");
         foreach (int i in valueOperands) code[i] += (uint)shift;
         WriteSockets(shift);
-        return new(f.Name, Module.Signature(ps.Select(p => p.Type), res), f.Kind == FunctionKind.Handler ? ImageFormat.FunctionHandler : 0, ev,
-                   [.. code], (uint)frame, [.. constants],
-                   [.. slots.Select(s => ((uint)(s.Slot.Offset + shift), (uint)s.Type.Size))], (uint)(result?.Size ?? 0));
+        uint flags = f.Kind switch
+        {
+            FunctionKind.Handler => ImageFormat.FunctionHandler,
+            FunctionKind.Function when f.Connectable => ImageFormat.FunctionConnectable,
+            _ => 0,
+        };
+        return new(f.Name, Module.Signature(ps.Select(p => p.Type), res), flags, ev, [.. code], (uint)frame, [.. constants],
+                   [.. slots.Select(s => ((uint)(s.Slot.Offset + shift), (uint)s.Type.Size))], (uint)(result?.Size ?? 0)) { Named = named };
     }
 
     void LayLocals()
@@ -506,6 +514,15 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
                 Then(() => Chain(n, "then", k));
                 break;
             }
+            case "message.say":
+            {
+                int message = cat.File.Messages.FindIndex(message => message.Name == n.Member);
+                var given = cat.Callee(n).Params.Select(p => Input(n, p.Name, Type(p.Type), p.Default)).ToList();
+                Ran(n);
+                Op(Graph.Op.Say, [message, given.Count, .. given]);
+                Then(() => Chain(n, "then", k));
+                break;
+            }
             case "event.emit":
             {
                 var e = api.Event(n.Member)!;
@@ -696,6 +713,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
         "call" when api.Function(n.Member) == null => $"the engine has no function called {n.Member}",
         "graph.call" when cat.File.Function(n.Member) == null => $"the graph has no function called {n.Member}",
         "graph.call" when cat.File.Function(n.Member)!.Kind != FunctionKind.Function => $"{n.Member} is the engine's to call",
+        "message.say" when cat.File.Message(n.Member) == null => $"the graph has no message called {n.Member}",
         "send" when api.Event(n.Member) is { Send: "" } => $"{n.Member} cannot be sent to one thing",
         "event.emit" or "event.wait" or "send" when api.Event(n.Member) == null => $"the engine has no event called {n.Member}",
         "var.get" or "var.set" when !m.Variables.ContainsKey(n.Member) => $"no variable called {n.Member}",

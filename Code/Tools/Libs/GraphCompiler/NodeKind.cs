@@ -41,7 +41,7 @@ public enum SocketsFor
 }
 
 /// <summary>What the palette offers a node for each of.</summary>
-public enum OfferedFor { Itself, Nothing, Variables, Locals, Values, Conversions, Records, Functions, ScriptFields, ScriptFieldsToSet, Fields, FieldsToSet, Components, GraphFunctions, Sends, Events }
+public enum OfferedFor { Itself, Nothing, Variables, Locals, Values, Conversions, Records, Functions, ScriptFields, ScriptFieldsToSet, Fields, FieldsToSet, Components, GraphFunctions, Messages, Sends, Events }
 
 public sealed record NodeSocket(string Name, SocketType Type)
 {
