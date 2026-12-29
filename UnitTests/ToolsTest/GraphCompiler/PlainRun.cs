@@ -69,6 +69,9 @@ static class Plain
 
     public static string InWords(object v) => v switch { Point at => $"({at.X}, {at.Y})", IFormattable number => number.ToString(null, CultureInfo.InvariantCulture), _ => v.ToString()! };
 
+    /// <summary>What the way of a case is called.</summary>
+    public static string WayOf(JsonNode of) => of is JsonValue text && text.TryGetValue(out string? name) ? name : of.ToJsonString();
+
     /// <summary>Whether two are the same to the bit; what is no number is one as good as another.</summary>
     public static bool AreSame(object a, object b) => (a, b) switch
     {
@@ -261,7 +264,7 @@ sealed class PlainRun
                 return null;
             case "flow.choose":
                 var value = Input(call, n, "value", works[n]);
-                way = n.Values["cases"]!.AsArray().FirstOrDefault(c => Plain.IsEqual(Plain.Of(c, works[n]), value)) is { } same ? same.GetValueKind() == System.Text.Json.JsonValueKind.String ? same.GetValue<string>() : same.ToJsonString() : "else";
+                way = n.Values["cases"]!.AsArray().FirstOrDefault(c => Plain.IsEqual(Plain.Of(c, works[n]), value)) is { } same ? Plain.WayOf(same) : "else";
                 return null;
             default: throw new NotSupportedException(n.Kind);
         }

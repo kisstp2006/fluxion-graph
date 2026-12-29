@@ -75,13 +75,13 @@ sealed class GraphByChance
         var entry = Make("entry");
         foreach (var p in f.Params) given.Add((new(entry.Id, p.Name), TypeOf(p.Type)));
         GoOn(entry, "then", 0, false);
-        // Those a wire is drawn from are found first, for a value may be read where it was given on another way, or not yet.
+        // All that run are there by now, for a value may be read that is given on another way, or not yet.
         foreach (var n in running.ToList()) GiveInputs(n);
         File.Functions.Add(f);
     }
 
-    /// <summary>A way on from an output: to a new node, to one there is, or to nowhere. Whether a "Leave the loop" is along it that
-    /// is of a loop around it.</summary>
+    /// <summary>A way on from an output: to a new node, to one there is, or to nowhere. It is told whether a "Leave the loop" of a
+    /// loop around it is along it.</summary>
     bool GoOn(Node from, string way, int depth, bool isInLoop)
     {
         if (startable.Count > 0 && Chance(12))
@@ -116,7 +116,7 @@ sealed class GraphByChance
                 f.Link(Counted(n.Member, "math.add", 1), "value", start, "value");
                 pin = "then";
             }
-            bool leavesThere = GoOn(start, pin, on is "then" or "came" ? depth : depth + 1, isInLoop || isBody);
+            bool leavesThere = GoOn(start, pin, on == "then" ? depth : depth + 1, isInLoop || isBody);
             leaves |= leavesThere && !isBody;
         }
         finished.Add((n, leaves));
@@ -139,7 +139,7 @@ sealed class GraphByChance
         "flow.once" => ["then", "otherwise"],
         "flow.for" or "flow.while" => ["body", "then"],
         "flow.sequence" or "flow.in_turn" => Enumerable.Range(0, Catalog.WaysOf(n)).Select(i => i.ToString()),
-        "flow.choose" => n.Values["cases"]!.AsArray().Select(c => c!.GetValueKind() == System.Text.Json.JsonValueKind.String ? c.GetValue<string>() : c.ToJsonString()).Append("else"),
+        "flow.choose" => n.Values["cases"]!.AsArray().Select(c => Plain.WayOf(c!)).Append("else"),
         _ => ["then"],
     };
 
@@ -221,10 +221,8 @@ sealed class GraphByChance
             case "flow.branch": Give(n, "condition", "bool", DeepestValues); break;
             // From few numbers, so that it ends.
             case "flow.for": n.Set("from", random.Next(-1, 2)).Set("to", random.Next(0, 4)); break;
-            case "flow.while":
-                f.Link(Counted(n.Member, "compare.lt", random.Next(4)), "value", n, "condition");
-                // The member told which local counts.
-                break;
+            // Its member says which local counts.
+            case "flow.while": f.Link(Counted(n.Member, "compare.lt", random.Next(4)), "value", n, "condition"); break;
         }
     }
 
@@ -391,15 +389,17 @@ sealed unsafe partial class SoundTests
         string[] arguments = Environment.GetCommandLineArgs();
         int graphs = arguments.Contains(nameof(ValuesByChanceTest)) ? 40_000 : 400;
         int only = int.TryParse(arguments[^1], out int number) ? number : -1;
-        const int Calls = 3;
+        const int Calls = 3, MostBytes = 1 << 17;
         int ended = 0, kept = 0;
         for (int seed = Math.Max(only, 0); seed < (only < 0 ? graphs : only + 1); seed++)
         {
             var made = new GraphByChance(seed, world.Text);
             string Where() => $"graph {seed}: {made.File.Write(false)}";
-            if (seed % 200 == 0) ReadByMany(made);
+            bool isReadByMany = seed % 200 == 0;
+            if (isReadByMany) ReadByMany(made);
             var result = GraphCompiler.Compile(GraphFile.Parse(made.File.Write(false)), world.Api, watched: seed % 2 == 0);
             if (result.Image == null) throw new Exception($"{Said(result)} in {Where()}");
+            if (isReadByMany) Check(result.Image.Length < MostBytes, $"what many read is kept: {result.Image.Length} bytes");
             ulong module = world.Load(result.Image);
             var on = world.Vm.CreateInstance(module, World.Own);
             on.Watched = seed % 4 == 0;
