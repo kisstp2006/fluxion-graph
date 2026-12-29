@@ -437,10 +437,19 @@ FX_GRAPH_API bool fx_graph_instance_at_initial(const fx_graph_instance *instance
 FX_GRAPH_API fx_scripting_status fx_graph_clock_create(fx_graph_runtime *runtime, fx_graph_clock **out);
 FX_GRAPH_API void fx_graph_clock_destroy(fx_graph_clock *clock);
 
-/* Whether an instance with a call that waits may run now. If not, the wait
- * stands still: neither its time passes nor does it go on. It only answers:
- * it makes and destroys nothing. */
-typedef bool (*fx_graph_may_run_fn)(void *context, fx_graph_instance *instance, void *tag);
+/* An instance with a call that waits, and whether it may run now. If not, the
+ * wait stands still: neither its time passes nor does it go on. */
+typedef struct fx_graph_asked {
+    /* The instance's: what the host knows it by. */
+    void *tag;
+    /* To be answered. */
+    bool may_run;
+} fx_graph_asked;
+
+/* Answers for some of them at once, in the order they began waiting, after all
+ * that this tick let go on before them. It only answers: it makes and destroys
+ * nothing. An instance may be asked for more than once. */
+typedef void (*fx_graph_may_run_fn)(void *context, fx_graph_asked *asked, size_t count);
 
 /* Time passes for a clock, NULL for the runtime's own: the calls that
  * waited it out, and those whose event or function came, go on. How many

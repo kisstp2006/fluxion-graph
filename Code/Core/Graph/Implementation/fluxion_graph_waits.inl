@@ -41,7 +41,7 @@ static bool stand_in_line(fiber *w, double seconds) {
     if (clock->count == clock->capacity) tidy(clock);
     if (!grow((void **)&clock->line, &clock->capacity, clock->count, sizeof *clock->line)) return false;
     w->place = clock->count;
-    clock->line[clock->count++] = (waiting){w, inst, seconds, clock->frame, w->kind != WAIT_FOR_TIME};
+    clock->line[clock->count++] = (waiting){w, inst->tag, seconds, clock->frame, w->kind != WAIT_FOR_TIME};
     w->next = inst->waits;
     w->newer = NULL;
     if (inst->waits) inst->waits->newer = w;
@@ -389,6 +389,23 @@ void fx_graph_begin_frame(fx_graph_runtime *rt, fx_graph_clock *clock) {
     clock->frame_begun = true;
 }
 
+/* As many are asked for at once, when none goes on: so asking for ten thousand
+ * is not ten thousand calls, each waiting for memory by itself. */
+#define MOST_ASKED 64u
+
+/* Those from place i of the line on, most at most, asked whether they may run:
+ * how many. */
+static uint32_t ask(const fx_graph_clock *clock, uint32_t i, uint32_t count, bool pass_over_new, uint32_t frame, fx_graph_asked *asked,
+                    uint32_t most, fx_graph_may_run_fn may_run, void *context) {
+    uint32_t n = 0;
+    for (; i < count && n < most; i++) {
+        const waiting *w = &clock->line[i];
+        if (w->call && !(pass_over_new && w->frame == frame)) asked[n++] = (fx_graph_asked){w->tag, false};
+    }
+    may_run(context, asked, n);
+    return n;
+}
+
 size_t fx_graph_tick(fx_graph_runtime *rt, fx_graph_clock *clock, double seconds, fx_graph_may_run_fn may_run, void *context) {
     if (!clock) clock = &rt->clock;
     vm_stack *st = thread_stack();
@@ -401,16 +418,28 @@ size_t fx_graph_tick(fx_graph_runtime *rt, fx_graph_clock *clock, double seconds
     clock->ticking = true;
     clock->seconds += seconds;
     size_t resumed = 0;
+    /* Asked for ahead, only as long as none goes on: a graph may change who may run. */
+    fx_graph_asked asked[MOST_ASKED];
+    uint32_t answers = 0, next = 0, most = 1;
     /* What begins to wait meanwhile stands behind count, and may move the line. */
     for (uint32_t i = 0; i < count; i++) {
         waiting *w = &clock->line[i];
         if (!w->call || (pass_over_new && w->frame == frame)) continue;
-        if (may_run && !may_run(context, w->inst, w->inst->tag)) continue;
+        if (may_run) {
+            if (next == answers) {
+                answers = ask(clock, i, count, pass_over_new, frame, asked, most, may_run, context);
+                next = 0;
+                if (most < MOST_ASKED) most *= 2;
+            }
+            if (!asked[next++].may_run) continue;
+        }
         if (!(w->listens && w->call->came) && w->seconds > 0 && (w->seconds -= seconds) > 0) continue;
         fiber *call = w->call;
         leave_line(call);
         resume(rt, st, call);
         resumed++;
+        next = answers = 0;
+        most = 1;
     }
     clock->ticking = false;
     if (clock->gone) free_clock(clock);

@@ -209,7 +209,8 @@ struct fiber {
 typedef struct waiting {
     /* NULL: a gap. */
     fiber *call;
-    fx_graph_instance *inst;
+    /* Its instance's. */
+    void *tag;
     /* Left to wait. */
     double seconds;
     /* The clock's, when it began. */
@@ -1292,7 +1293,10 @@ void fx_graph_instance_destroy(fx_graph_instance *inst) {
 
 fx_scripting_module fx_graph_instance_module(const fx_graph_instance *inst) { return inst->module; }
 void *fx_graph_instance_memory(const fx_graph_instance *inst) { return inst->memory; }
-void fx_graph_instance_set_tag(fx_graph_instance *inst, void *tag) { inst->tag = tag; }
+void fx_graph_instance_set_tag(fx_graph_instance *inst, void *tag) {
+    inst->tag = tag;
+    for (fiber *w = inst->waits; w; w = w->next) inst->clock->line[w->place].tag = tag;
+}
 void fx_graph_instance_set_watched(fx_graph_instance *inst, bool watched) { inst->watched = watched; }
 
 /* A variable of the instance's by name; FX_GRAPH_NONE if there is none. */

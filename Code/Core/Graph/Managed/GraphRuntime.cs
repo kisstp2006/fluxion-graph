@@ -44,6 +44,13 @@ static unsafe partial class Native
         public void** args;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct NativeAsked
+    {
+        public void* tag;
+        public byte may_run;
+    }
+
     internal static void Check(int status, string what)
     {
         if (status != 0) throw new ScriptingException((ScriptingStatus)status, $"{what}: {(ScriptingStatus)status}");
@@ -66,7 +73,7 @@ static unsafe partial class Native
     [LibraryImport(Lib)] internal static partial void fx_graph_set_seed(void* runtime, ulong seed);
     [LibraryImport(Lib)] internal static partial void fx_graph_set_there(void* runtime, delegate* unmanaged[Cdecl]<void*, ulong, byte> there, void* context);
     [LibraryImport(Lib)] internal static partial nuint fx_graph_tick(void* runtime, void* clock, double seconds,
-        delegate* unmanaged[Cdecl]<void*, void*, void*, byte> may_run, void* context);
+        delegate* unmanaged[Cdecl]<void*, NativeAsked*, nuint, void> may_run, void* context);
     [LibraryImport(Lib)] internal static partial void fx_graph_begin_frame(void* runtime, void* clock);
     [LibraryImport(Lib)] internal static partial int fx_graph_clock_create(void* runtime, void** clock);
     [LibraryImport(Lib)] internal static partial void fx_graph_clock_destroy(void* clock);
@@ -410,7 +417,7 @@ public sealed unsafe class GraphClock : IDisposable
 
     /// <summary>Time passes: the calls that waited it out, and those whose event or function came, go on in the order
     /// they began waiting. How many did. While an instance may not run its waits stand still, their time too;
-    /// <paramref name="mayRun"/> only answers, and what it throws is thrown once the tick is over.</summary>
+    /// <paramref name="mayRun"/> only answers, for some of them ahead, and what it throws is thrown once the tick is over.</summary>
     public int Tick(double seconds, Func<GraphInstance, bool>? mayRun = null)
     {
         if (mayRun == null) return (int)Native.fx_graph_tick(runtime.Handle, handle, seconds, null, null);
@@ -445,19 +452,17 @@ public sealed unsafe class GraphClock : IDisposable
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static byte MayRun(void* context, void* instance, void* tag)
+    static void MayRun(void* context, Native.NativeAsked* asked, nuint count)
     {
         var clock = (GraphClock)GCHandle.FromIntPtr((nint)context).Target!;
-        if (clock.failure != null) return 0;
+        if (clock.failure != null) return;
         try
         {
-            return GraphInstance.Of(tag) is not { } on || clock.mayRun!(on) ? (byte)1 : (byte)0;
+            var mayRun = clock.mayRun!;
+            for (nuint i = 0; i < count; i++)
+                asked[i].may_run = GraphInstance.Of(asked[i].tag) is not { } on || mayRun(on) ? (byte)1 : (byte)0;
         }
-        catch (Exception e)
-        {
-            clock.failure = e;
-            return 0;
-        }
+        catch (Exception e) { clock.failure = e; }
     }
 }
 

@@ -36,11 +36,15 @@ static void *door_graph(size_t *len);
 #define LOG_SIZE 4096
 static int32_t logged[LOG_SIZE];
 static uint32_t log_count;
+/* What the next write switches off. */
+static bool *to_switch_off;
 
 static void log_it(void *context, void *const *args, void *result) {
     (void)context, (void)result;
     if (log_count < LOG_SIZE) logged[log_count] = *(int32_t *)args[0];
     log_count++;
+    if (to_switch_off) *to_switch_off = false;
+    to_switch_off = NULL;
 }
 
 static bool log_is(uint32_t count, const int32_t *want) {
@@ -403,10 +407,9 @@ static void test_frames(void) {
     fx_graph_instance_destroy(a);
 }
 
-static bool tag_says(void *context, fx_graph_instance *instance, void *tag) {
-    (void)instance;
-    (*(int *)context)++;
-    return !tag || *(bool *)tag;
+static void tag_says(void *context, fx_graph_asked *asked, size_t count) {
+    *(int *)context += (int)count;
+    for (size_t i = 0; i < count; i++) asked[i].may_run = !asked[i].tag || *(bool *)asked[i].tag;
 }
 
 /* Switched off, a wait stands still: its time does not pass, and what came waits. */
@@ -600,6 +603,42 @@ static void test_calls_from_outside(void) {
     fx_graph_instance_destroy(a);
 }
 
+/* Many are asked for at once, and still a call that goes on decides for those
+ * behind it: one it switches off stands still in that very tick. */
+static void test_switched_off_meanwhile(void) {
+    fx_graph_instance *sleeper = instance(1, NULL), *a = instance(2, NULL), *b = instance(3, NULL), *c = instance(4, NULL);
+    bool runs = true;
+    int asked = 0;
+    fx_graph_instance_set_tag(b, &runs);
+    for (int32_t i = 0; i < 200; i++) start(sleeper, "timed", 100 + i, 1000);
+    start(a, "timed", 1, 1);
+    start(b, "timed", 2, 1);
+    start(c, "timed", 3, 1);
+    FX_CHECK(TICK(0.5) == 0 && asked == 203);
+    to_switch_off = &runs;
+    FX_CHECK(TICK(0.6) == 2 && LOGGED(1, 3));
+    runs = true;
+    FX_CHECK(TICK(0.4) == 0 && TICK(0.2) == 1 && LOGGED(2));
+    /* A tag given while calls wait counts for all of them. */
+    bool never = false;
+    start(a, "timed", 1, 0);
+    start(c, "timed", 3, 0);
+    start(a, "timed", 2, 0);
+    fx_graph_instance_set_tag(a, &never);
+    FX_CHECK(TICK(0) == 1 && LOGGED(3));
+    fx_graph_instance_set_tag(a, NULL);
+    FX_CHECK(TICK(0) == 2 && LOGGED(1, 2));
+    /* The same with one that is gone. */
+    start(a, "timed", 1, 0);
+    start(b, "timed", 2, 0);
+    fx_graph_instance_destroy(b);
+    FX_CHECK(TICK(0) == 1 && LOGGED(1));
+    fx_graph_instance_destroy(sleeper);
+    fx_graph_instance_destroy(a);
+    fx_graph_instance_destroy(c);
+    FX_CHECK(fx_graph_waiting(rt) == 0);
+}
+
 /* A graph destroys the instance it runs on: it runs to its end, or to where it would wait. */
 static void test_ending_itself(void) {
     by_self[1] = instance(1, NULL);
@@ -786,6 +825,7 @@ int main(void) {
     test_clocks();
     test_frames();
     test_standing_still();
+    test_switched_off_meanwhile();
     test_events();
     test_functions();
     test_calls_from_outside();

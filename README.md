@@ -330,10 +330,12 @@ in its `Outcome`.
 
 A tick goes over every call that waits: ten thousand of them, none due, took
 0.03 to 0.05 ms, timed while other programs kept the computer busy. When a C#
-host is asked for each whether it may run it took 0.15 ms at best and 0.8 to
-0.9 ms in the middle, the price of reaching ten thousand objects. The wait and
-its resume in the table were timed before a wait belonged to its instance and
-a clock; in turns, that made it 1.3 to 1.6 times as long.
+host is asked for each whether it may run it took 0.10 to 0.12 ms at best and
+0.18 to 0.23 ms in the middle: it is asked for up to 64 of them at once, as long
+as none goes on, so that reaching ten thousand objects is not waited for one
+after another. The wait and its resume in the table were timed before a wait
+belonged to its instance and a clock; in turns, that made it 1.3 to 1.6 times as
+long.
 
 Timed while other programs kept the computer busy, when an engine function
 called in a loop took 19 to 23 ns, turn and all: a component's field read took 22

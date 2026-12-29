@@ -66,7 +66,7 @@ typedef Clock = void*;
 
 alias WatchFn = fn void(void* context, Mark* mark);
 alias SaidFn = fn void(void* context, Said* said);
-alias MayRunFn = fn bool(void* context, Instance instance, void* tag);
+alias MayRunFn = fn void(void* context, Asked* asked, usz count);
 alias EndedFn = fn void(void* context, CInt how, void* result);
 alias ThereFn = fn bool(void* context, ulong thing);
 
@@ -137,6 +137,16 @@ struct Said
 	ulong mod;
 	uint message, values;
 	void** args;
+}
+
+<*
+ An instance with a call that waits, and the answer to be given: whether it
+ may run now.
+*>
+struct Asked
+{
+	void* tag;
+	bool may_run;
 }
 
 <*
@@ -249,7 +259,7 @@ fn void Clock.free(self) => fx_graph_clock_destroy(self);
 <*
  Time passes for a clock, the runtime's own if none: the calls that waited
  it out go on, except those of instances may_run says no for, whose time
- stands still. How many did.
+ stands still: it answers for some of them at once. How many did.
 *>
 fn usz Runtime.tick(self, double seconds, Clock clock = (Clock)null, MayRunFn may_run = null, void* context = null)
 	=> fx_graph_tick(self, clock, seconds, may_run, context);

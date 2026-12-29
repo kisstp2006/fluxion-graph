@@ -371,15 +371,14 @@ static void emit_all(void *context) {
     fx_scripting_emit(events, hit_event, &amount);
 }
 
-static void wait_resume(void *context) {
+static void may_run(void *context, fx_graph_asked *asked, size_t count) {
     (void)context;
-    for (int i = 0; i < BATCH; i++) waiter_entry.call(waiter_entry.context, instances[i], NULL, NULL);
-    if (fx_graph_tick(rt, NULL, 0, NULL, NULL) != BATCH) exit(4);
+    for (size_t i = 0; i < count; i++) asked[i].may_run = !asked[i].tag;
 }
 
-static bool may_run(void *context, fx_graph_instance *instance, void *tag) {
-    (void)context, (void)tag;
-    return instance != NULL;
+static void wait_resume(void *context) {
+    for (int i = 0; i < BATCH; i++) waiter_entry.call(waiter_entry.context, instances[i], NULL, NULL);
+    if (fx_graph_tick(rt, NULL, 0, context ? may_run : NULL, NULL) != BATCH) exit(4);
 }
 
 static void waits_none_due(void *context) {
@@ -429,6 +428,7 @@ int main(int argc, char **argv) {
     run("hook-all-1024-instances", BATCH, hook_all, NULL);
     run("emit-to-1024-handlers", BATCH, emit_all, NULL);
     run("wait-resume-x1024", BATCH, wait_resume, NULL);
+    run("wait-resume-asked-x1024", BATCH, wait_resume, "asked");
     /* A world where all wait and none is due. */
     TRY(fx_graph_clock_create(rt, &sleeping));
     fx_graph_instance *sleepers[SLEEPERS];
