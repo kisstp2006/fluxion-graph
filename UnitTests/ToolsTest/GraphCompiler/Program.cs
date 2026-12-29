@@ -313,6 +313,7 @@ static unsafe class Program
         Check(desc.Function("add") is { Pure: true } && desc.Function("log") is { Pure: false }, "pure as flagged");
         Check(desc.Function("Entity.heal") is { } hl && hl.Params.Count == 2 && hl.Params[0].Type == desc.Handle, "a method takes the handle first");
         Check(desc.Function("Entity.heal")!.Params[1].Default?.GetValue<double>() == 5 && desc.Function("log")!.Params[0].Default == null, "a parameter's default");
+        Check(desc.Function("add")!.Params[0] == new ParamInfo("a", "float"), "two parameters that say the same are the same");
         Check(desc.Type("Vec2") is { Kind: TypeKind.Record, Size: 8 } v && v.Fields.Count == 2 && v.Fields[1] == new FieldInfo("Y", "float", 4), "a record's fields");
         Check(desc.Hooks["score"].Result == "int" && desc.Events["hit"].Payload == "float" && desc.Float == "float" && desc.Int == "int", "hooks, events, scalars");
 

@@ -22,9 +22,9 @@ public sealed record FieldInfo(string Name, string Type, int Offset)
     /// <summary>The engine's own: no node is offered for it.</summary>
     public bool Hidden { get; init; }
     /// <summary>What it was called before.</summary>
-    internal IReadOnlyList<string>? Former { get; init; }
+    internal IReadOnlyList<string> Former { get; init; } = [];
 
-    internal bool IsCalled(string name) => Name == name || Former?.Contains(name) == true;
+    internal bool IsCalled(string name) => Name == name || Former.Contains(name);
 }
 
 public sealed record TypeInfo(string Name, TypeKind Kind, int Size, int Alignment, int Bits = 0, bool Signed = false)
@@ -287,7 +287,7 @@ public sealed class ApiDescription
                 var field = new FieldInfo(GraphFile.Str(f, "name"), GraphFile.Str(f, "type"), Number(f, "offset"))
                 {
                     ReadOnly = IsSet(f, "read_only"), Property = IsSet(f, "property"), Hidden = IsSet(f, "hidden"), Kind = GraphFile.Str(f, "kind"),
-                    Endings = NodeKind.Strings(f, "endings") is { Count: > 0 } endings ? endings : Array.Empty<string>(), Former = NodeKind.Strings(f, "former") is { Count: > 0 } former ? former : null,
+                    Endings = NodeKind.Strings(f, "endings"), Former = NodeKind.Strings(f, "former"),
                 };
                 if (field.Property) t.Properties.Add(field);
                 else if (f.TryGetProperty("offset", out _) && !f.TryGetProperty("bit_size", out _)) t.Fields.Add(field);
