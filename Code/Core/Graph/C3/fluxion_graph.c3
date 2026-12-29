@@ -205,13 +205,13 @@ fn void Clock.free(self) => fx_graph_clock_destroy(self);
  it out go on, except those of instances may_run says no for, whose time
  stands still. How many did.
 *>
-fn usz Runtime.tick(self, double seconds, Clock clock = null, MayRunFn may_run = null, void* context = null)
+fn usz Runtime.tick(self, double seconds, Clock clock = (Clock)null, MayRunFn may_run = null, void* context = null)
 	=> fx_graph_tick(self, clock, seconds, may_run, context);
 <*
  A frame begins: what begins to wait from here on is passed over by the
  clock's first tick in it.
 *>
-fn void Runtime.begin_frame(self, Clock clock = null) => fx_graph_begin_frame(self, clock);
+fn void Runtime.begin_frame(self, Clock clock = (Clock)null) => fx_graph_begin_frame(self, clock);
 fn usz Runtime.waiting(self) => fx_graph_waiting(self);
 
 <*
@@ -233,7 +233,7 @@ fn bool Runtime.hears(self, ulong mod, uint import_index) => fx_graph_module_hea
  A graph on an object: its variables, and SELF giving self. Its waits count
  the seconds of clock, the runtime's own if none.
 *>
-fn Instance? Runtime.instance(self, ulong mod, ulong self_value = 0, Clock clock = null)
+fn Instance? Runtime.instance(self, ulong mod, ulong self_value = 0, Clock clock = (Clock)null)
 {
 	Instance i;
 	check(fx_graph_instance_create(self, mod, self_value, clock, &i))!;
