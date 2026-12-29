@@ -376,8 +376,9 @@ in its `Outcome`.
 | an image loaded and verified | 7.1 us |
 
 A graph of two thousand nodes compiles in 15 to 29 ms at best, on one thread, while
-other programs kept the computer busy, and its file is read in 14 to 20 ms. In the
-middle of sixty runs compiling took 42 to 46 million of the processor's cycles.
+other programs kept the computer busy, and in 83 to 126 ms in the middle of its runs
+when they left it least; that is 34 to 37 million of the processor's cycles at best.
+Reading its file takes 18 to 49 ms at best, and as many cycles.
 
 A tick goes over every call that waits: ten thousand of them, none due, took
 0.03 to 0.05 ms, timed while other programs kept the computer busy. When a C#
