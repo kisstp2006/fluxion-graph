@@ -131,7 +131,7 @@ sealed unsafe class SaidTests(World world)
             Check(on.Call(Entry(on.Module, "open"), args, null) == GraphOutcome.Raised, "it ended there");
         }
         world.Vm.Said -= Throw;
-        Check(FluxionScripting.TakeError() is { Message: "enough", Line: 11 }, "with an error at its node");
+        Check(on.Error is { Message: "enough", Line: 11 }, "with an error at its node");
     }
 
     void ListenerThatDisposesTest()

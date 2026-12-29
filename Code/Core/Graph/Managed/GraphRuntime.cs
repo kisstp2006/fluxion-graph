@@ -80,6 +80,7 @@ static unsafe partial class Native
     [LibraryImport(Lib)] internal static partial ulong fx_graph_later(void* runtime);
     [LibraryImport(Lib)] internal static partial byte fx_graph_finish(void* runtime, ulong number, void* result);
     [LibraryImport(Lib)] internal static partial byte fx_graph_fail(void* runtime, ulong number, byte* message, nuint len);
+    [LibraryImport(Lib)] internal static partial nuint fx_graph_later_size(void* runtime, ulong number);
     [LibraryImport(Lib)] internal static partial nuint fx_graph_instance_hear(void* instance, uint id, void* payload);
     [LibraryImport(Lib)] internal static partial byte fx_graph_module_hears(void* runtime, ulong module, uint import);
     [LibraryImport(Lib)] internal static partial int fx_graph_call(void* instance, ScriptEntry* entry, void** args, void* result,
@@ -98,7 +99,8 @@ static unsafe partial class Native
     [LibraryImport(Lib)] internal static partial uint fx_graph_node_at(ImageHeader* image, uint function, uint pc);
 }
 
-/// <summary>The VM, added to a host as a runtime of compiled graphs. Dispose it after the host.</summary>
+/// <summary>The VM, added to a host as a runtime of compiled graphs. Dispose it after the host: its instances and clocks
+/// go with it. One thread at a time uses it, and another one only while no call waits.</summary>
 public sealed unsafe class GraphRuntime : IDisposable
 {
     void* handle;
@@ -107,39 +109,48 @@ public sealed unsafe class GraphRuntime : IDisposable
     public ScriptHost Host { get; }
     /// <summary>What counts the seconds of the instances created without a clock of their own.</summary>
     public GraphClock Clock { get; }
-    internal void* Handle => handle;
+    /// <summary>What C knows it by, while it is there.</summary>
+    internal void* Handle
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(handle == null, this);
+            return handle;
+        }
+    }
+    internal bool IsDisposed => handle == null;
     /// <summary>Told of every mark that a watched instance (<see cref="GraphInstance.Watched"/>) of a graph compiled to be
     /// watched comes to, in the middle of its call, which goes on when this returns: it may take its time, and so hold the
-    /// game still at a node. It may read, call the engine and dispose instances; it loads, reloads and unloads no graph.
-    /// What it throws ends the call, as an error at the node.</summary>
+    /// game still at a node. It may read, call the engine and dispose instances. If it reloads or unloads the graph the call
+    /// ends there, and the mark shows nothing any more. What it throws ends the call too, as an error at the node.</summary>
     public event GraphWatch? Marked
     {
         add
         {
+            Native.fx_graph_set_watch(Handle, &OnMark, (void*)GCHandle.ToIntPtr(self));
             marked += value;
-            Native.fx_graph_set_watch(handle, &OnMark, (void*)GCHandle.ToIntPtr(self));
         }
         remove
         {
             marked -= value;
-            if (marked == null) Native.fx_graph_set_watch(handle, null, null);
+            if (marked == null && handle != null) Native.fx_graph_set_watch(handle, null, null);
         }
     }
     GraphWatch? marked;
     /// <summary>Told of every message a graph says, in the middle of its call, which goes on when this returns. It may read,
-    /// call graphs and the engine, and dispose instances; it loads, reloads and unloads no graph. What it throws ends the
-    /// call, as an error at the node.</summary>
+    /// call graphs and the engine, and dispose instances. If it reloads or unloads the graph the call ends there, and the
+    /// message shows nothing any more. What it throws ends the call too, as an error at the node.</summary>
     public event GraphHear? Said
     {
         add
         {
+            Native.fx_graph_set_said(Handle, &OnSaid, (void*)GCHandle.ToIntPtr(self));
             said += value;
-            Native.fx_graph_set_said(handle, &OnSaid, (void*)GCHandle.ToIntPtr(self));
         }
         remove
         {
             said -= value;
-            if (said == null) Native.fx_graph_set_said(handle, null, null);
+            if (said == null && handle != null) Native.fx_graph_set_said(handle, null, null);
         }
     }
     GraphHear? said;
@@ -173,39 +184,42 @@ public sealed unsafe class GraphRuntime : IDisposable
 
     public void Dispose()
     {
-        if (handle != null) Native.fx_graph_runtime_destroy(handle);
+        if (handle == null) return;
+        // Gone first: who is told that a call was cancelled may dispose what is its own.
+        var gone = handle;
         handle = null;
-        if (self.IsAllocated) self.Free();
+        Native.fx_graph_runtime_destroy(gone);
+        self.Free();
     }
 
-    public uint Id => Native.fx_graph_runtime_id(handle);
-    public uint Budget { set => Native.fx_graph_set_budget(handle, value); }
+    public uint Id => Native.fx_graph_runtime_id(Handle);
+    public uint Budget { set => Native.fx_graph_set_budget(Handle, value); }
     /// <summary>What chance gives the graphs from here on: the same after the same seed. A runtime begins with another one
     /// each time.</summary>
-    public ulong Seed { set => Native.fx_graph_set_seed(handle, value); }
+    public ulong Seed { set => Native.fx_graph_set_seed(Handle, value); }
     /// <summary>Whether a thing, by its handle, still is: what the node "Is there" asks. Null: every thing is.</summary>
     public Func<ulong, bool>? IsThere
     {
         get => isThere;
         set
         {
+            Native.fx_graph_set_there(Handle, value == null ? null : &OnThere, (void*)GCHandle.ToIntPtr(self));
             isThere = value;
-            Native.fx_graph_set_there(handle, value == null ? null : &OnThere, (void*)GCHandle.ToIntPtr(self));
         }
     }
     Func<ulong, bool>? isThere;
     /// <summary>Time passes for <see cref="Clock"/>: the calls that waited it out go on. How many did.</summary>
     public int Tick(double seconds) => Clock.Tick(seconds);
     /// <summary>How many calls are waiting, by any clock.</summary>
-    public int Waiting => (int)Native.fx_graph_waiting(handle);
+    public int Waiting => (int)Native.fx_graph_waiting(Handle);
     /// <summary>How many calls that waited the module's last reload ended: its new code cannot go on where the old one stood.</summary>
-    public int Cut(ulong module) => (int)Native.fx_graph_cut(handle, module);
+    public int Cut(ulong module) => (int)Native.fx_graph_cut(Handle, module);
 
     /// <summary>A clock for the instances of one world: they wait by its time alone.</summary>
     public GraphClock CreateClock()
     {
         void* clock;
-        Native.Check(Native.fx_graph_clock_create(handle, &clock), "create a graph clock");
+        Native.Check(Native.fx_graph_clock_create(Handle, &clock), "create a graph clock");
         return new(this, clock);
     }
 
@@ -213,27 +227,33 @@ public sealed unsafe class GraphRuntime : IDisposable
     /// of <paramref name="clock"/>, or of <see cref="Clock"/>.</summary>
     public GraphInstance CreateInstance(ulong module, ulong self = 0, GraphClock? clock = null)
     {
+        if (clock != null && clock.Runtime != this) throw new ArgumentException("a clock of another runtime", nameof(clock));
         void* i;
-        Native.Check(Native.fx_graph_instance_create(handle, module, self, clock == null ? null : clock.Handle, &i), "create a graph instance");
-        return new GraphInstance(i, module);
+        Native.Check(Native.fx_graph_instance_create(Handle, module, self, clock == null ? null : clock.Handle, &i), "create a graph instance");
+        return new GraphInstance(this, i, module);
     }
 
     /// <summary>For an engine function that takes time, inside the call a graph makes of it: the number to finish it by
     /// once it is done. It returns then without writing its result. 0 when nothing can wait for it.</summary>
-    public ulong Later() => Native.fx_graph_later(handle);
+    public ulong Later() => Native.fx_graph_later(Handle);
 
     /// <summary>It is done: the graph goes on at the next tick. <paramref name="result"/> is laid out as the function's,
     /// and copied; none is all zero. False when the call is gone, or the number was used. On the thread that ticks.</summary>
-    public bool Finish(ulong number, void* result = null) => Native.fx_graph_finish(handle, number, result) != 0;
+    public bool Finish(ulong number, void* result = null) => Native.fx_graph_finish(Handle, number, result) != 0;
 
     /// <inheritdoc cref="Finish(ulong, void*)"/>
-    public bool Finish<T>(ulong number, T result) where T : unmanaged => Finish(number, &result);
+    public bool Finish<T>(ulong number, T result) where T : unmanaged
+    {
+        var size = (int)Native.fx_graph_later_size(Handle, number);
+        if (sizeof(T) < size) throw new ArgumentException($"{typeof(T).Name} has {sizeof(T)} bytes, and the function gives {size}", nameof(result));
+        return Finish(number, &result);
+    }
 
     /// <summary>It failed: the call ends with an error at its node. False as <see cref="Finish(ulong, void*)"/>.</summary>
     public bool Fail(ulong number, string message)
     {
         var bytes = System.Text.Encoding.UTF8.GetBytes(message);
-        fixed (byte* p = bytes) return Native.fx_graph_fail(handle, number, p, (nuint)bytes.Length) != 0;
+        fixed (byte* p = bytes) return Native.fx_graph_fail(Handle, number, p, (nuint)bytes.Length) != 0;
     }
 
     /// <summary>The events a module's code waits for, by name: those a host whose objects have messages of their own
@@ -241,7 +261,7 @@ public sealed unsafe class GraphRuntime : IDisposable
     public List<string> EventsWaitedFor(ulong module)
     {
         List<string> names = [];
-        var image = Native.fx_graph_module_image(handle, module);
+        var image = Native.fx_graph_module_image(Handle, module);
         if (image == null) return names;
         var bytes = (byte*)image;
         var imports = (ImageImport*)(bytes + image->Imports.Offset);
@@ -254,7 +274,7 @@ public sealed unsafe class GraphRuntime : IDisposable
     /// <summary>The node instruction <paramref name="pc"/> of <paramref name="function"/> came from; <see cref="ImageFormat.None"/> if none.</summary>
     public uint NodeAt(ulong module, uint function, uint pc)
     {
-        var image = Native.fx_graph_module_image(handle, module);
+        var image = Native.fx_graph_module_image(Handle, module);
         return image == null ? ImageFormat.None : Native.fx_graph_node_at(image, function, pc);
     }
 
@@ -396,11 +416,12 @@ public readonly unsafe ref struct GraphSaid
     }
 }
 
-/// <summary>The time a world's graphs wait by. Disposed, the calls that wait by it end.</summary>
+/// <summary>The time a world's graphs wait by. Disposed, the calls that wait by it end. The runtime's own goes with the
+/// runtime alone.</summary>
 public sealed unsafe class GraphClock : IDisposable
 {
-    readonly GraphRuntime runtime;
-    void* handle;
+    readonly void* handle;
+    bool disposed;
     /* Of the tick running. */
     Func<GraphInstance, bool>? mayRun;
     Exception? failure;
@@ -409,25 +430,34 @@ public sealed unsafe class GraphClock : IDisposable
     /// <param name="handle">null for the runtime's own.</param>
     internal GraphClock(GraphRuntime runtime, void* handle)
     {
-        this.runtime = runtime;
+        Runtime = runtime;
         this.handle = handle;
     }
 
-    internal void* Handle => handle;
+    internal GraphRuntime Runtime { get; }
+    /// <summary>What C knows it by, while it is there: null is the runtime's own.</summary>
+    internal void* Handle
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            return handle;
+        }
+    }
 
     /// <summary>Time passes: the calls that waited it out, and those whose event or function came, go on in the order
     /// they began waiting. How many did. While an instance may not run its waits stand still, their time too;
     /// <paramref name="mayRun"/> only answers, for some of them ahead, and what it throws is thrown once the tick is over.</summary>
     public int Tick(double seconds, Func<GraphInstance, bool>? mayRun = null)
     {
-        if (mayRun == null) return (int)Native.fx_graph_tick(runtime.Handle, handle, seconds, null, null);
+        if (mayRun == null) return (int)Native.fx_graph_tick(Runtime.Handle, Handle, seconds, null, null);
         if (ticking) return 0;
         ticking = true;
         this.mayRun = mayRun;
         var self = GCHandle.Alloc(this);
         try
         {
-            int resumed = (int)Native.fx_graph_tick(runtime.Handle, handle, seconds, &MayRun, (void*)GCHandle.ToIntPtr(self));
+            int resumed = (int)Native.fx_graph_tick(Runtime.Handle, Handle, seconds, &MayRun, (void*)GCHandle.ToIntPtr(self));
             if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
             return resumed;
         }
@@ -442,13 +472,13 @@ public sealed unsafe class GraphClock : IDisposable
 
     /// <summary>A frame begins. For a host that runs graphs in a frame before it ticks: what begins to wait from here on
     /// is passed over by the frame's first tick, so that no wait is a frame short.</summary>
-    public void BeginFrame() => Native.fx_graph_begin_frame(runtime.Handle, handle);
+    public void BeginFrame() => Native.fx_graph_begin_frame(Runtime.Handle, Handle);
 
     public void Dispose()
     {
-        // The runtime's own goes with it, and so does every other when it is disposed first.
-        if (handle != null && runtime.Handle != null) Native.fx_graph_clock_destroy(handle);
-        handle = null;
+        if (disposed || handle == null) return;
+        disposed = true;
+        if (!Runtime.IsDisposed) Native.fx_graph_clock_destroy(handle);
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -472,20 +502,23 @@ public enum GraphOutcome
     Returned,
     /// <summary>It waits: its result comes later.</summary>
     Waits,
+    /// <summary>An error ended it: <see cref="GraphInstance.Error"/>, or a diagnostic of its module if it had waited.</summary>
     Raised,
-    /// <summary>Its instance, its code or its clock went while it waited.</summary>
+    /// <summary>Its instance, its code or its clock went while it waited, or its code while it ran.</summary>
     Cancelled,
 }
 
-/// <summary>A graph on an object. Its pointer is the instance a hook is called on.</summary>
+/// <summary>A graph on an object. Its pointer is the instance a hook is called on. It goes with its runtime at the latest.</summary>
 public sealed unsafe class GraphInstance : IDisposable
 {
+    readonly GraphRuntime runtime;
     void* handle;
     /* What a tick knows it by. */
     GCHandle self;
 
-    internal GraphInstance(void* handle, ulong module)
+    internal GraphInstance(GraphRuntime runtime, void* handle, ulong module)
     {
+        this.runtime = runtime;
         this.handle = handle;
         Module = module;
         self = GCHandle.Alloc(this, GCHandleType.Weak);
@@ -495,6 +528,16 @@ public sealed unsafe class GraphInstance : IDisposable
     /// <summary>Whose tag it is; null if nothing holds that one any more.</summary>
     internal static GraphInstance? Of(void* tag) => tag == null ? null : GCHandle.FromIntPtr((nint)tag).Target as GraphInstance;
 
+    /// <summary>What C knows it by, while it is there.</summary>
+    void* Handle
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(handle == null || runtime.IsDisposed, this);
+            return handle;
+        }
+    }
+
     public ulong Module { get; }
     /// <summary>What the host has it for: a script, an entity. Its to set and read.</summary>
     public object? Owner { get; set; }
@@ -502,14 +545,18 @@ public sealed unsafe class GraphInstance : IDisposable
     public bool Watched
     {
         get => watched;
-        set => Native.fx_graph_instance_set_watched(handle, (watched = value) ? (byte)1 : (byte)0);
+        set
+        {
+            Native.fx_graph_instance_set_watched(Handle, value ? (byte)1 : (byte)0);
+            watched = value;
+        }
     }
     bool watched;
     /// <summary>What a host's CallHook and an entry take as their instance.</summary>
-    public nint Pointer => (nint)handle;
+    public nint Pointer => (nint)Handle;
     /// <summary>Its variables, as the image lays them out, until the next reload. Their text is read here, and written
     /// only by <see cref="Set"/>.</summary>
-    public void* Memory => Native.fx_graph_instance_memory(handle);
+    public void* Memory => Native.fx_graph_instance_memory(Handle);
 
     /// <summary>A variable by name, through reflection; null if there is none.</summary>
     public Value? Variable(string name)
@@ -517,7 +564,7 @@ public sealed unsafe class GraphInstance : IDisposable
         var bytes = System.Text.Encoding.UTF8.GetBytes(name);
         Value v;
         fixed (byte* p = bytes)
-            return Native.fx_graph_instance_variable(handle, p, (nuint)bytes.Length, &v) != 0 ? v : null;
+            return Native.fx_graph_instance_variable(Handle, p, (nuint)bytes.Length, &v) != 0 ? v : null;
     }
 
     /// <summary>A variable given the value at <paramref name="value"/>, laid out as its type is: its text copied as the
@@ -525,32 +572,39 @@ public sealed unsafe class GraphInstance : IDisposable
     public void Set(string name, void* value)
     {
         var bytes = System.Text.Encoding.UTF8.GetBytes(name);
-        fixed (byte* p = bytes) Native.Check(Native.fx_graph_instance_set(handle, p, (nuint)bytes.Length, value), $"set the variable {name}");
+        fixed (byte* p = bytes) Native.Check(Native.fx_graph_instance_set(Handle, p, (nuint)bytes.Length, value), $"set the variable {name}");
     }
 
     /// <summary>Whether a variable holds its initial value, its text by what it says; false if there is none.</summary>
     public bool AtInitial(string name)
     {
         var bytes = System.Text.Encoding.UTF8.GetBytes(name);
-        fixed (byte* p = bytes) return Native.fx_graph_instance_at_initial(handle, p, (nuint)bytes.Length) != 0;
+        fixed (byte* p = bytes) return Native.fx_graph_instance_at_initial(Handle, p, (nuint)bytes.Length) != 0;
     }
 
     /// <summary>An event for this instance alone: its calls that wait for it have it, the payload copied. How many.
     /// Told before the handlers are called, one that waits for the next event does not get this one again.</summary>
-    public int Hear(uint id, void* payload = null) => (int)Native.fx_graph_instance_hear(handle, id, payload);
+    public int Hear(uint id, void* payload = null) => (int)Native.fx_graph_instance_hear(Handle, id, payload);
 
     /// <summary>An entry (<see cref="ScriptHost.Entry"/>) called for who wants its result though it waits. If this says
     /// <see cref="GraphOutcome.Waits"/>, <paramref name="result"/> is all zero and <paramref name="ended"/> is told once how
     /// it ended, with where its result is if it returned: to be read then. It throws nothing. When it is cancelled it only
-    /// takes note: it calls no graph and disposes nothing.</summary>
+    /// takes note: it calls no graph and disposes nothing. If this says <see cref="GraphOutcome.Raised"/>,
+    /// <see cref="Error"/> is why. An entry is good until its module is reloaded.</summary>
     public GraphOutcome Call(ScriptEntry entry, void** args, void* result, Action<GraphOutcome, nint>? ended = null)
     {
+        var on = Handle;
         var told = ended == null ? default : GCHandle.Alloc(ended);
-        var how = (GraphOutcome)Native.fx_graph_call(handle, &entry, args, result, ended == null ? null : &OnEnded,
+        var how = (GraphOutcome)Native.fx_graph_call(on, &entry, args, result, ended == null ? null : &OnEnded,
                                                      ended == null ? null : (void*)GCHandle.ToIntPtr(told));
         if (how != GraphOutcome.Waits && told.IsAllocated) told.Free();
+        Error = how == GraphOutcome.Raised ? FluxionScripting.TakeError() : null;
         return how;
     }
+
+    /// <summary>What ended the last <see cref="Call"/>, if it raised; else null. It is taken from
+    /// <see cref="FluxionScripting.TakeError"/>, so that no other call is ended by it.</summary>
+    public ScriptError? Error { get; private set; }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static void OnEnded(void* context, int how, void* result)
@@ -564,8 +618,10 @@ public sealed unsafe class GraphInstance : IDisposable
     public void Dispose()
     {
         if (handle == null) return;
-        Native.fx_graph_instance_destroy(handle);
+        // Gone first: who is told that a call of it was cancelled may dispose it again.
+        var gone = handle;
         handle = null;
+        if (!runtime.IsDisposed) Native.fx_graph_instance_destroy(gone);
         self.Free();
     }
 }

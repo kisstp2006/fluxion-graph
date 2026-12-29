@@ -54,6 +54,12 @@ static void *get_lamp(void *context, uint64_t thing) {
     return is_gone(thing) || !lit[thing] ? NULL : &lamps[thing];
 }
 
+/* One lamp in three components: the first two found by the same function, the
+ * last two for the same context. */
+static void *get_behind(void *context, uint64_t thing) { return is_gone(thing) ? NULL : &lamps[thing + *(int *)context]; }
+static void *get_before(void *context, uint64_t thing) { return is_gone(thing) ? NULL : &lamps[thing - *(int *)context]; }
+static int none = 0, one = 1;
+
 static void *add_lamp(void *context, uint64_t thing) {
     (void)context;
     if (is_gone(thing)) return NULL;
@@ -117,6 +123,9 @@ static void *lamp_graph(size_t *len) {
     uint32_t name = gasm_import(a, FX_GRAPH_IMPORT_FIELD, "Lamp", "name:text");
     uint32_t whole = gasm_import(a, FX_GRAPH_IMPORT_COMPONENT, "Lamp", "");
     uint32_t raised_to = gasm_socket(a, "value", "float", 12);
+    uint32_t here = gasm_import(a, FX_GRAPH_IMPORT_FIELD, "Here", "energy:float");
+    uint32_t behind = gasm_import(a, FX_GRAPH_IMPORT_FIELD, "Behind", "energy:float");
+    uint32_t before = gasm_import(a, FX_GRAPH_IMPORT_FIELD, "Before", "energy:float");
 
     /* brighten(thing, by): energy += by; watts = energy; gives energy */
     gasm_function(a, "brighten", "uint64_t,float:float", 32, NULL, 0, (gasm_slot[]){{0, 8}, {8, 4}}, 2, 4);
@@ -161,6 +170,15 @@ static void *lamp_graph(size_t *len) {
     E(a, OP(SETF), label, 0, 32);
     E(a, OP(SETF), label, 8, 16);
     E(a, OP(RET), NONE);
+    gasm_end(a);
+
+    /* around(thing): the energies of the same thing's Here, Behind and Before, each read after another's */
+    gasm_function(a, "around", "uint64_t:four", 32, NULL, 0, (gasm_slot[]){{0, 8}}, 1, 16);
+    E(a, OP(GETF), here, 0, 16);
+    E(a, OP(GETF), behind, 0, 20);
+    E(a, OP(GETF), before, 0, 24);
+    E(a, OP(GETF), here, 0, 28);
+    E(a, OP(RET), 16);
     gasm_end(a);
 
     /* called(thing): the text of a plain field */
@@ -226,6 +244,14 @@ static void test_fields(void) {
     FX_CHECK(call("swap", 1, &two, NULL) && !strcmp(lamps[1].label, "two") && !strcmp(lamps[2].label, "one"));
     fx_reflect_str name = {0};
     FX_CHECK(call("called", 1, NULL, &name) && name.len == 7 && !memcmp(name.ptr, "kitchen", 7) && name.ptr != lamps[1].name.ptr);
+}
+
+/* Where one component was found is not where another is, though they share the
+ * function that finds them, or what it is given. */
+static void test_found_alike(void) {
+    for (int i = 0; i < THINGS; i++) lamps[i].energy = (float)(10 + i);
+    float around[4] = {0};
+    FX_CHECK(call("around", 1, NULL, around) && around[0] == 11 && around[1] == 12 && around[2] == 10 && around[3] == 11);
 }
 
 static void test_whole(void) {
@@ -335,9 +361,11 @@ int main(void) {
     FX_REQUIRE(fx_reflect_registry_create(&types) == FX_REFLECT_OK);
     FX_REQUIRE(fx_reflect_registry_add_c_types(types) == FX_REFLECT_OK);
 #define TYPE(name) fx_reflect_registry_find(types, S(name))
-    const fx_reflect_type *f32 = TYPE("float"), *i32 = TYPE("int32_t"), *text, *vec2_type, *lamp_type, *list;
+    const fx_reflect_type *f32 = TYPE("float"), *i32 = TYPE("int32_t"), *text, *vec2_type, *lamp_type, *list, *four;
     FX_REQUIRE(fx_reflect_registry_define_string(types, "text", sizeof(fx_reflect_str), _Alignof(fx_reflect_str), NULL, &text) == FX_REFLECT_OK);
     FX_REQUIRE(fx_reflect_registry_list_of(types, f32, 16, 8, NULL, &list) == FX_REFLECT_OK);
+    FX_REQUIRE(fx_reflect_registry_array_of(types, f32, 4, &four) == FX_REFLECT_OK);
+    FX_REQUIRE(fx_reflect_registry_alias(types, S("four"), four) == FX_REFLECT_OK);
     fx_reflect_field_desc xy[] = {FX_REFLECT_FIELD(vec2, x, f32), FX_REFLECT_FIELD(vec2, y, f32)};
     fx_reflect_record_desc vec2_desc = {.name = "vec2", .size = sizeof(vec2), .alignment = _Alignof(vec2), .fields = xy, .field_count = 2};
     FX_REQUIRE(fx_reflect_registry_define_record(types, &vec2_desc, &vec2_type) == FX_REFLECT_OK);
@@ -360,6 +388,10 @@ int main(void) {
     const fx_scripting_component_ops ops = {get_lamp, add_lamp, remove_lamp}, get_only = {.get = get_lamp};
     OK(fx_scripting_api_add_component(api, &(fx_scripting_component_desc){.name = "Lamp", .type = lamp_type, .ops = &ops}, NULL));
     OK(fx_scripting_api_add_component(api, &(fx_scripting_component_desc){.name = "Fixed", .type = lamp_type, .ops = &get_only}, NULL));
+    const fx_scripting_component_ops behind = {.get = get_behind}, before = {.get = get_before};
+    OK(fx_scripting_api_add_component(api, &(fx_scripting_component_desc){.name = "Here", .type = lamp_type, .ops = &behind, .context = &none}, NULL));
+    OK(fx_scripting_api_add_component(api, &(fx_scripting_component_desc){.name = "Behind", .type = lamp_type, .ops = &behind, .context = &one}, NULL));
+    OK(fx_scripting_api_add_component(api, &(fx_scripting_component_desc){.name = "Before", .type = lamp_type, .ops = &before, .context = &one}, NULL));
     OK(fx_scripting_host_create(api, NULL, &host));
     OK(fx_graph_runtime_create(host, NULL, &rt));
     size_t len;
@@ -371,6 +403,7 @@ int main(void) {
     OK(fx_graph_instance_create(rt, module, 2, NULL, &on));
 
     test_fields();
+    test_found_alike();
     test_whole();
     test_refused();
     test_broken();

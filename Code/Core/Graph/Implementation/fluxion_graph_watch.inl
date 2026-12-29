@@ -2,7 +2,7 @@
 /* What runs, told to who watches it: the marks of an image compiled so, on
  * the instances that are watched. And what graphs say, told to who hears. */
 
-/* The MARK at ip told; false if the watch raised. */
+/* The MARK at ip told; false if the call ends there. */
 static FX_NOINLINE bool tell_watch(unit *u, fx_graph_instance *inst, const uint8_t *base, uint32_t fo, const uint32_t *ip) {
     const fx_graph_runtime *rt = u->rt;
     if (!rt->watch) return true;
@@ -14,7 +14,7 @@ static FX_NOINLINE bool tell_watch(unit *u, fx_graph_instance *inst, const uint8
                                 .function = function, .pc = pc, .depth = depth, .values = ip[4], .frame = (const uint8_t *)(head + 1),
                                 .socket = ip[3], .calls = base};
     rt->watch(rt->watch_context, &mark);
-    if (FX_LIKELY(!fx_scripting_raised())) return true;
+    if (FX_LIKELY(!must_end(u, inst))) return true;
     locate_raise(u, function, pc);
     return false;
 }
@@ -42,7 +42,7 @@ bool fx_graph_mark_place(const fx_graph_mark *mark, uint32_t up, fx_graph_place 
     return true;
 }
 
-/* The SAY at ip told; false if who heard it raised. */
+/* The SAY at ip told; false if the call ends there. */
 static bool tell_said(unit *u, fx_graph_instance *inst, uint8_t *base, uint32_t fo, const uint32_t *ip) {
     const fx_graph_runtime *rt = u->rt;
     if (!rt->said || !inst->clock) return true;
@@ -50,7 +50,7 @@ static bool tell_said(unit *u, fx_graph_instance *inst, uint8_t *base, uint32_t 
     for (uint32_t i = 0; i < ip[2]; i++) args[i] = base + fo + sizeof(frame_head) + ip[3 + i];
     const fx_graph_said said = {inst, inst->tag, u->module, ip[1], ip[2], args};
     rt->said(rt->said_context, &said);
-    if (FX_LIKELY(!fx_scripting_raised())) return true;
+    if (FX_LIKELY(!must_end(u, inst))) return true;
     const uint32_t function = ((const frame_head *)(base + fo))->function;
     locate_raise(u, function, (uint32_t)(ip - (u->code + u->fns[function].code)));
     return false;
