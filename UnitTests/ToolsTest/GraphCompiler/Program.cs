@@ -88,7 +88,7 @@ static unsafe class Program
 
     static Node Node(Function f, string kind, string member = "", string type = "")
     {
-        var n = f.Add(kind);
+        var n = f.Put(kind);
         n.Member = member;
         n.Type = type;
         return n;
@@ -98,7 +98,7 @@ static unsafe class Program
     {
         var f = new Function { Name = name, Kind = FunctionKind.Hook };
         g.Functions.Add(f);
-        start = f.Add("entry");
+        start = f.Put("entry");
         return f;
     }
 
@@ -145,7 +145,7 @@ static unsafe class Program
         // on hit: count = count + 1.
         var h = new Function { Name = "on_hit", Kind = FunctionKind.Handler, Event = "hit" };
         g.Functions.Add(h);
-        var hs = h.Add("entry");
+        var hs = h.Put("entry");
         var count = Node(h, "var.get", "count");
         var inc = Node(h, "math.add").Set("b", 1);
         var countSet = Node(h, "var.set", "count");
@@ -156,7 +156,7 @@ static unsafe class Program
         // twice(x) = x * 2, a function of its own.
         var tw = new Function { Name = "twice", Params = [new("x", "float")], Result = "float" };
         g.Functions.Add(tw);
-        var ts = tw.Add("entry");
+        var ts = tw.Put("entry");
         var mul = Node(tw, "math.mul").Set("b", 2);
         var ret = Node(tw, "return");
         tw.Link(ts, "x", mul, "a");

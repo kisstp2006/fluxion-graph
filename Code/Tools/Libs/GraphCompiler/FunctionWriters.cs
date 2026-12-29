@@ -118,12 +118,11 @@ sealed partial class FunctionCompiler
 
     internal void Jump(Label label, Val condition, bool when) => Op(when ? Graph.Op.Jt : Graph.Op.Jf, Cast(condition, Type(api.Bool)), label);
 
-    internal Val? CallOf(string name, ReadOnlySpan<NodeValue> given)
+    internal Val? CallOf(string name, IReadOnlyList<Val> given)
     {
         var fn = api.Function(name) ?? throw Error($"the engine has no function called {name}");
-        if (given.Length != fn.Params.Count) throw Error($"{name} takes {fn.Params.Count} values, not {given.Length}");
-        var args = new List<Val>();
-        foreach (var value in given) args.Add(Cast(value.Val, Type(fn.Params[args.Count].Type)));
+        if (given.Count != fn.Params.Count) throw Error($"{name} takes {fn.Params.Count} values, not {given.Count}");
+        var args = given.Select((v, i) => Cast(v, Type(fn.Params[i].Type))).ToList();
         Val? r = fn.Result.Length > 0 ? Alloc(Type(fn.Result)) : null;
         CallEngine(fn, args, r);
         return r;

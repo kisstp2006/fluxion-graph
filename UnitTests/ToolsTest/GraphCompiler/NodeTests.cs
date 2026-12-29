@@ -680,10 +680,10 @@ sealed unsafe partial class SoundTests
         var f = Hook(g, out var last);
         var catalog = new Catalog(api, g);
         var entries = catalog.Entries(f).ToList();
-        Check(entries.Single(e => e.Member == "PlayOneShot") is { Title: "Play a sound", Category: "Sound", Icon: "volumeUp", Words: "audio noise", Common: true }, "a function marked");
+        Check(entries.Single(e => e.Member == "PlayOneShot") is { Title: "Play a sound", Category: "Sound", Icon: "volumeUp", Words: "audio noise", Common: true, Id: "PlayOneShot", Family: "call" }, "a function marked");
         Check(entries.Single(e => e.Member == "Door.SwingOpen") is { Title: "Swing open", Category: "Door", Common: false, Doc: "Opens it." }, "a method without a mark");
         Check(entries.Single(e => e.Member == "set_FPS_limit").Title == "Set FPS limit", entries.Single(e => e.Member == "set_FPS_limit").Title);
-        Check(entries.Where(e => e.Member == "Light").All(e => e is { Category: "Lights", Icon: "lightbulb" }) && entries.Any(e => e.Title == "Emit a hit"), "a component and an event");
+        Check(entries.Where(e => e.Member == "Light").All(e => e is { Category: "Lights", Icon: "lightbulb" }) && entries.Any(e => e.Title == "Tell all graphs a hit"), "a component and an event");
         Check(entries.Any(e => e.Kind == "engine.half") && NodeSet.BuiltIn.Find("engine.half") == null, "a kind of the engine's");
 
         Next(f, ref last, "call", "Beep").Set("volume", 1);
@@ -709,7 +709,7 @@ sealed unsafe partial class SoundTests
         var g = Graph(("v", "Point"));
         g.Functions.Add(new() { Name = "own", Params = [new("n", "int")], Result = "int" });
         var own = g.Functions[0];
-        var start = own.Add("entry");
+        var start = own.Put("entry");
         var gives = Node(own, "return");
         own.Link(start, "then", gives, "in");
         own.Link(start, "n", gives, "value");

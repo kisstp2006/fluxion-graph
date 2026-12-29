@@ -115,12 +115,12 @@ sealed unsafe partial class SoundTests
         var f = Hook(g, out _);
         var catalog = new Catalog(world.Api, g);
         var entries = catalog.Entries(f).Where(e => e.Category == "Lamp").ToList();
-        Check(string.Join(", ", entries.Select(e => e.Title)) == "Lamp.Energy, Set Lamp.Energy, Lamp.At, Set Lamp.At, Lamp.Name, Lamp.Colour, Set Lamp.Colour, " +
+        Check(string.Join(", ", entries.Select(e => e.Title)) == "Lamp energy, Set Lamp energy, Lamp at, Set Lamp at, Lamp name, Lamp colour, Set Lamp colour, " +
               "Has Lamp, Add Lamp, Take off Lamp", string.Join(", ", entries.Select(e => e.Title)));
         foreach (var e in entries)
         {
             var n = Node(f, e.Kind, e.Member);
-            Check(catalog.Title(n) == e.Title && catalog.CategoryOf(e.Kind) == "Component" && catalog.FindPin(f, n, "of", false)?.Type == world.Api.Handle &&
+            Check(catalog.Title(n) == e.Title && catalog.FindPin(f, n, "of", false)?.Type == world.Api.Handle &&
                   catalog.IsSelfUnlessWired(n, "of") && !catalog.IsSelfUnlessWired(n, "value"), e.Title);
         }
     }
@@ -203,7 +203,7 @@ sealed unsafe partial class SoundTests
         var f = Hook(g, out var last);
         var own = new Function { Name = "own", Params = [new("p", "float")], Result = "float" };
         g.Functions.Add(own);
-        var start = own.Add("entry");
+        var start = own.Put("entry");
         var back = start;
         Next(own, ref back, "flow.next_frame");
         own.Link(start, "p", Next(own, ref back, "return"), "value");

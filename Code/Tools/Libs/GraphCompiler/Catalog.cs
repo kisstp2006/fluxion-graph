@@ -61,11 +61,13 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
     /// <summary>What colours a node's header.</summary>
     public string CategoryOf(string kind) => Nodes.Find(kind)?.Colour ?? "Other";
 
-    /// <summary>The input of a component's node that says whose it is: what no wire feeds is the thing the graph is on.</summary>
-    public const string Of = "of";
+    /// <summary>The input of a component's or a script's node that says whose it is, and that of a method.</summary>
+    public const string Of = "of", OfMethod = "self";
 
     /// <summary>Whether an input no wire feeds is the thing the graph is on, whatever value is set on it.</summary>
-    public bool IsSelfUnlessWired(Node n, string pin) => Socket(n, pin, false) is { IsSelf: true };
+    public bool IsSelfUnlessWired(Node n, string pin) =>
+        Socket(n, pin, false) is { IsSelf: true } ||
+        pin == OfMethod && n.Kind == "call" && Api.Function(n.Member) is { Class: { Length: > 0 } owner } && Api.Classes.GetValueOrDefault(owner) is { IsOfThings: true };
 
     /// <summary>The row's socket of a name, if it has one with a name of its own.</summary>
     internal NodeSocket? Socket(Node n, string name, bool output) => Nodes.Find(n.Kind) is { } row ? Socket(row, name, output) : null;
@@ -130,6 +132,7 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
         SocketType.Text => Api.Text,
         SocketType.Thing => Api.Handle,
         SocketType.Member => MemberType(f, n),
+        SocketType.Item => Api.List(WorkingType(f, n))?.Item ?? "",
         SocketType.OwnType => n.Type.Length > 0 ? n.Type : n.Kind == "literal" ? Api.Float : "",
         SocketType.OwnResult => Result(f),
         SocketType.Result => Callee(n).Result,
@@ -157,11 +160,14 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
         return cases.OfType<JsonNode>().Select(c => t?.Kind == TypeKind.Int && c.GetValueKind() == JsonValueKind.String && long.TryParse(c.GetValue<string>(), out long number) ? number : c);
     }
 
+    /// <summary>The pattern of a text no other is set for: one value, so that a new node has a socket.</summary>
+    internal const string UsualPattern = "{value}";
+
     /// <summary>A pattern in its pieces: "{name}", "{name:2}", and "{{" for a "{". One that is not closed is
     /// text.</summary>
     internal static List<PatternPiece> PatternOf(Node n)
     {
-        string pattern = n.Values.GetValueOrDefault("pattern") is { } set ? Module.TextOf(set) : "";
+        string pattern = n.Values.GetValueOrDefault("pattern") is { } set ? Module.TextOf(set) : UsualPattern;
         var pieces = new List<PatternPiece>();
         var text = new StringBuilder();
         for (int i = 0; i < pattern.Length; i++)
@@ -207,11 +213,23 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
         return Api.Function(n.Member) is { } fn ? ([.. fn.Params.Select(p => new Param(p.Name, p.Type, p.Default))], fn.Result) : ([], "");
     }
 
+    /// <summary>What a node names, by the name it has now where the engine called it otherwise once.</summary>
+    public string NowCalled(Node n) => Nodes.Find(n.Kind)?.For switch
+    {
+        OfferedFor.Functions => Api.Function(n.Member)?.Name,
+        OfferedFor.Events or OfferedFor.Sends => Api.Event(n.Member)?.Name,
+        OfferedFor.Components => Api.Component(n.Member)?.Name,
+        OfferedFor.Fields or OfferedFor.FieldsToSet => Api.Field(n.Member)?.FullName,
+        OfferedFor.ScriptFields or OfferedFor.ScriptFieldsToSet => Api.FieldOfScript(n.Member)?.FullName,
+        _ => null,
+    } ?? n.Member;
+
     string MemberType(Function f, Node n) => Nodes.Find(n.Kind)?.For switch
     {
         OfferedFor.Variables => File.Variable(n.Member)?.Type ?? "",
         OfferedFor.Locals => f.Locals.Find(l => l.Name == n.Member)?.Type ?? "",
         OfferedFor.Fields or OfferedFor.FieldsToSet => Api.Field(n.Member)?.Type ?? "",
+        OfferedFor.ScriptFields or OfferedFor.ScriptFieldsToSet => Api.FieldOfScript(n.Member)?.Type ?? "",
         _ => "",
     };
 
@@ -224,8 +242,11 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
     {
         if (Nodes.Find(n.Kind) is not { } row) return "";
         if (Socket(row, pin, true) is { } s) return s.Type == SocketType.Run ? "" : TypeOf(f, n, s);
-        foreach (var p in Pins(f, n))
-            if (p.Output && !p.Exec && p.Name == pin) return p.Type;
+        // Not by its pins: those of a run may be the cases of a type that is asked for just now.
+        foreach (var each in row.Out)
+            if (each.Each != SocketsFor.Itself && each.Type != SocketType.Run)
+                foreach (var (name, type) in SocketsOf(f, n, each))
+                    if (name == pin) return type;
         return "";
     }
 
@@ -262,7 +283,8 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
             }
             var pin = at.Row.Working[at.Next++].Name;
             if (Into(f, at.Node.Id, pin) is not { } l || NodeIn(f, l.From.Node) is not { } from || Nodes.Find(from.Kind) is not { } fromRow) continue;
-            if (Socket(fromRow, l.From.Pin, true) is not { Type: SocketType.Working }) type = OutputType(f, from, l.From.Pin);
+            var given = Socket(fromRow, l.From.Pin, true);
+            if (given is not { Type: SocketType.Working or SocketType.Item }) type = OutputType(f, from, l.From.Pin);
             else if (from.Type.Length > 0) type = from.Type;
             else if (!known.TryGetValue(from, out type))
             {
@@ -272,6 +294,7 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
                 open.Push(new(from, fromRow));
                 continue;
             }
+            if (given is { Type: SocketType.Item }) type = Api.List(type)?.Item ?? "";
             if (type.Length == 0) continue;
             if (Takes(at.Row, type)) at.Found = type;
             else
@@ -290,9 +313,19 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
         if (at.Found.Length > 0) return at.Found;
         if (at.Refused.Length > 0 && !(at.OnlyNumbers && at.Row.Of.Any(of => of is "float" or "number"))) return at.Refused;
         if (at.Refused.Length > 0) return Api.Float;
-        if (at.Row.Kind == "reroute") return "";
-        return at.Row.Of[0] is "whole" or "enum" ? Api.Int : at.Row.Of[0] == "text" && Api.Text.Length > 0 ? Api.Text : at.Row.Of[0] == "bool" ? Api.Bool : Api.Float;
+        if (at.Row.Kind == "reroute" || at.Row.Of[0] == "list") return "";
+        return at.Row.Of[0] switch
+        {
+            "whole" or "enum" => Api.Int,
+            "bool" => Api.Bool,
+            "text" when Api.Text.Length > 0 => Api.Text,
+            "vector" when FirstVector.Length > 0 => FirstVector,
+            _ => Api.Float,
+        };
     }
+
+    string? firstVector;
+    string FirstVector => firstVector ??= Api.Types.Values.FirstOrDefault(t => FunctionCompiler.Floats(t, Api) > 0)?.Name ?? "";
 
     static bool IsNumber(TypeInfo t) => t.IsWhole || t.Kind == TypeKind.Float && t.Size is 4 or 8;
 
@@ -306,13 +339,19 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
         "float" => t.Kind == TypeKind.Float && IsNumber(t),
         "vector" => FunctionCompiler.Floats(t, Api) > 0,
         "bool" => t.Kind == TypeKind.Bool,
+        "thing" => IsHandle(type),
+        "list" => Api.List(type) != null,
         _ => t.Kind == TypeKind.String,
     });
+
+    /// <summary>Whether it is a handle, to a thing or to a list: a number in the VM, but none to work with.</summary>
+    bool IsHandle(string type) => type.Length > 0 && type == Api.Handle || Api.List(type) != null;
 
     /// <summary>Whether a value of type from may go into a pin of type to: the same, or numbers the compiler converts.</summary>
     public bool Fits(string from, string to)
     {
         if (from == to || from.Length == 0 || to.Length == 0) return true;
+        if (IsHandle(from) || IsHandle(to)) return false;
         static bool Number(TypeInfo? t) => t is { Kind: TypeKind.Bool or TypeKind.Int or TypeKind.Float };
         return Number(Api.Type(from)) && Number(Api.Type(to));
     }

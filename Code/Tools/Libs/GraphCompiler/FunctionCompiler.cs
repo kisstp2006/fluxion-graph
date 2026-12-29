@@ -26,7 +26,11 @@ sealed class Label
 /// <summary>Where a run goes when it reaches a pin no link leaves: a jump back to <paramref name="Within"/>, the sequence or
 /// loop it is in, or a return. <paramref name="Outer"/> is where that one goes on in turn, <paramref name="Leave"/> where a loop
 /// goes on that is left.</summary>
-sealed record Cont(int Id, Label? Target, uint Within = 0, Cont? Outer = null, Label? Leave = null);
+sealed record Cont(int Id, Label? Target, uint Within = 0, Cont? Outer = null, Label? Leave = null)
+{
+    /// <summary>What a return from inside of it has to do first.</summary>
+    public Action? Close { get; init; }
+}
 
 sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileResult told)
 {
@@ -35,6 +39,9 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
     const int MostCode = 1 << 19;
     /// <summary>The most bytes of values a function may have at once: the VM takes no larger frame.</summary>
     const int MostValues = 1 << 18;
+    /// <summary>How often a node is gone over once a problem was found: on some ways to it more may be wrong than on others, but no
+    /// code is kept, so not on each of thousands.</summary>
+    const int MostTimesInVain = 8;
     /// <summary>The most arguments the VM passes.</summary>
     const int MostParams = 32;
 
@@ -56,6 +63,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
     readonly HashSet<(uint, string)> tellings = [];
     readonly HashSet<Link> toldWires = [];
     readonly HashSet<uint> toldNodes = [];
+    readonly Dictionary<uint, int> inVain = [];
     uint node, lineNode;
     int conts = 1;
     TypeInfo? result;
@@ -69,11 +77,11 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
     TypeInfo Type(string name) => m.Type(name, node);
 
     /// <summary>A problem, told once however often the node is compiled.</summary>
-    void Tell(uint at, FormattableString words, string? pin = null, Link? wire = null, Repair repair = Repair.None)
+    void Tell(uint at, FormattableString words, string? pin = null, Link? wire = null, Repair repair = Repair.None, string? newName = null)
     {
         if (wire is { } l) toldWires.Add(l);
         toldNodes.Add(at);
-        var problem = Problem.Of(f.Name, at, words) with { Pin = pin, Wire = wire, Repair = repair };
+        var problem = Problem.Of(f.Name, at, words) with { Pin = pin, Wire = wire, Repair = repair, NewName = newName };
         if (tellings.Add((at, problem.Message))) told.Problems.Add(problem);
     }
 
@@ -93,6 +101,12 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
     {
         cat.Index(f);
         try { return CompileIndexed(); }
+        // A fault of the compiler's own, or a graph of a kind nobody thought of: told as the graph's problems are.
+        catch (Exception e) when (e is not CompileError and not OutOfMemoryException)
+        {
+            Tell(node, $"the compiler cannot make this: {e.Message}");
+            return null;
+        }
         finally { cat.Forget(); }
     }
 
@@ -346,6 +360,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             Op(Graph.Op.Jmp, there);
             return;
         }
+        if (toldNodes.Count > 0 && (inVain[id] = inVain.GetValueOrDefault(id) + 1) > MostTimesInVain) return;
         var here = labels[(id, entered, k.Id)] = new Label();
         Bind(here);
         node = id;
@@ -388,6 +403,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             {
                 Val? v = result == null ? null : Input(n, "value", result);
                 Ran(n);
+                for (var within = k; within != null; within = within.Outer) within.Close?.Invoke();
                 Return(v);
                 break;
             }
@@ -424,6 +440,37 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
                 Ran(n);
                 Op(Graph.Op.SetF, Import(field), of, v);
                 Give(n, "value", v);
+                Then(() => Chain(n, "then", k));
+                break;
+            }
+            case "script.set":
+            {
+                var field = api.FieldOfScript(n.Member)!;
+                var of = ThingOf(n);
+                var v = Input(n, "value", Type(field.Type));
+                Ran(n);
+                CallOf(field.Setter, [of, v]);
+                Give(n, "value", v);
+                Then(() => Chain(n, "then", k));
+                break;
+            }
+            case "send":
+            {
+                var e = api.Event(n.Member)!;
+                List<Val> given = [ThingOf(n)];
+                if (e.Payload.Length > 0) given.Add(Input(n, "payload", Type(e.Payload)));
+                Ran(n);
+                CallOf(e.Send, given);
+                Then(() => Chain(n, "then", k));
+                break;
+            }
+            case "list.add" or "list.remove":
+            {
+                var list = ListOf(n);
+                var (of, item) = (Input(n, "list", Type(list.Type)), Input(n, "item", Type(list.Item)));
+                Ran(n);
+                var had = CallOf(list.Function(n.Kind == "list.add" ? ListInfo.Add : ListInfo.Remove), [of, item]);
+                if (n.Kind == "list.remove" && had is { } was) Give(n, "value", Cast(was, Type(api.Bool)));
                 Then(() => Chain(n, "then", k));
                 break;
             }
@@ -530,28 +577,25 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             case "flow.for":
             {
                 var it = Type(api.Int);
-                if (Class(it) != Sc.I32) throw Error($"a loop's index is {it.Name}, not a 32-bit integer");
                 var (from, to) = (Input(n, "from", it), Input(n, "to", it));
                 Ran(n);
-                var index = Output(n, "index", it);
-                var end = Alloc(it);
-                // The end first: it may be read from the index this loop had before.
-                Move(end, to);
-                Move(index, from);
-                var (head, step, exit) = (new Label(), new Label(), new Label());
-                Bind(head);
-                var more = Alloc(Type(api.Bool));
-                Op(Graph.Op.LtI32, more, index, end);
-                Op(Graph.Op.Jf, more, exit);
-                Seen(n, "index", index);
-                Then(() => Chain(n, "body", new Cont(conts++, step, n.Id, k, exit)), () =>
+                Count(n, k, from, to, null, null);
+                break;
+            }
+            case "flow.for_each":
+            {
+                var list = ListOf(n);
+                var of = Input(n, "list", Type(list.Type));
+                Ran(n);
+                // What the loop does to the list is no matter of its own.
+                if (api.Function(list.Function(ListInfo.Taken)) != null) of = CallOf(list.Function(ListInfo.Taken), [of])!.Value;
+                // Empty for who reads it after a loop without a turn.
+                var item = Type(list.Item);
+                if (flow!.IsRead(new(n.Id, "item"))) Move(Output(n, "item", item), new(Constant(new byte[item.Size], item.Alignment), item));
+                var count = Cast(CallOf(list.Function(ListInfo.Count), [of])!.Value, Type(api.Int));
+                Count(n, k, Whole(Sc.I32, 0), count, index => Give(n, "item", Cast(CallOf(list.Function(ListInfo.At), [of, index])!.Value, item)), () =>
                 {
-                    node = n.Id;
-                    Bind(step);
-                    Op(Graph.Op.AddI32, index, index, Whole(Sc.I32, 1));
-                    Op(Graph.Op.Jmp, head);
-                    Bind(exit);
-                    Chain(n, "then", k);
+                    if (api.Function(list.Function(ListInfo.Done)) != null) CallOf(list.Function(ListInfo.Done), [of]);
                 });
                 break;
             }
@@ -580,19 +624,57 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
         }
     }
 
+    /// <summary>A loop's body once for each number from the first up to the last, which is left out.</summary>
+    /// <param name="begin">What each turn begins with.</param>
+    /// <param name="close">What is done once the loop is over, whichever way it is left.</param>
+    void Count(Node n, Cont k, Val from, Val to, Action<Val>? begin, Action? close)
+    {
+        var it = Type(api.Int);
+        if (Class(it) != Sc.I32) throw Error($"a loop's index is {it.Name}, not a 32-bit integer");
+        var index = Output(n, "index", it);
+        var end = Alloc(it);
+        // The end first: it may be read from the index this loop had before.
+        Move(end, to);
+        Move(index, from);
+        var (head, step, exit) = (new Label(), new Label(), new Label());
+        Bind(head);
+        var more = Alloc(Type(api.Bool));
+        Op(Graph.Op.LtI32, more, index, end);
+        Op(Graph.Op.Jf, more, exit);
+        begin?.Invoke(index);
+        Seen(n, "index", index);
+        Then(() => Chain(n, "body", new Cont(conts++, step, n.Id, k, exit) { Close = close }), () =>
+        {
+            node = n.Id;
+            Bind(step);
+            Op(Graph.Op.AddI32, index, index, Whole(Sc.I32, 1));
+            Op(Graph.Op.Jmp, head);
+            Bind(exit);
+            close?.Invoke();
+            Chain(n, "then", k);
+        });
+    }
+
+    /// <summary>The list a node works in.</summary>
+    ListInfo ListOf(Node n) => api.List(cat.WorkingType(f, n)) ?? throw Error($"no list is wired to it");
+
     /// <summary>What is wrong with a node by what it names, whatever its pins are given; null for nothing.</summary>
     FormattableString? Fault(Node n) => n.Kind switch
     {
         _ when !cat.IsKnown(n.Kind) => $"a node of a kind this compiler does not know: {n.Kind}",
         _ when cat.Nodes.Find(n.Kind) is { Of.Count: > 0 } row && cat.WorkingType(f, n) is { Length: > 0 } type && api.Type(type) != null && !cat.Takes(row, type) =>
             $"{(row.Title.Length > 0 ? row.Title : row.Kind)} does not work on a {type}",
+        _ when cat.Nodes.Find(n.Kind) is { Of: ["list"] } && nodes.Into(n.Id, "list") == null => $"no list is wired to it",
         "call" when api.Function(n.Member) == null => $"the engine has no function called {n.Member}",
         "graph.call" when cat.File.Function(n.Member) == null => $"the graph has no function called {n.Member}",
         "graph.call" when cat.File.Function(n.Member)!.Kind != FunctionKind.Function => $"{n.Member} is the engine's to call",
-        "event.emit" or "event.wait" when api.Event(n.Member) == null => $"the engine has no event called {n.Member}",
+        "send" when api.Event(n.Member) is { Send: "" } => $"{n.Member} cannot be sent to one thing",
+        "event.emit" or "event.wait" or "send" when api.Event(n.Member) == null => $"the engine has no event called {n.Member}",
         "var.get" or "var.set" when !m.Variables.ContainsKey(n.Member) => $"no variable called {n.Member}",
         "local.get" or "local.set" when !locals.ContainsKey(n.Member) => $"no local called {n.Member}",
         "component.get" or "component.set" => FieldFault(n),
+        "script.get" or "script.set" when api.FieldOfScript(n.Member) == null => $"no script has a value called {n.Member}",
+        "script.set" when !api.FieldOfScript(n.Member)!.CanSet => $"{n.Member} can only be read",
         "component.has" or "component.add" or "component.remove" when api.Component(n.Member) == null => $"the engine has no component called {n.Member}",
         _ => null,
     };

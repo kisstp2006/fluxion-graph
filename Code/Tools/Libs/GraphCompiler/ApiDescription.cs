@@ -9,12 +9,18 @@ namespace Fluxion.Graph.Compiler;
 /// <summary>A reflection type's kind, in fluxion_reflect.h's order.</summary>
 public enum TypeKind { Void, Bool, Int, Float, Enum, Pointer, String, Array, List, Map, Record, Variant, Optional, Function, Opaque, Type }
 
-public readonly record struct FieldInfo(string Name, string Type, int Offset)
+public sealed record FieldInfo(string Name, string Type, int Offset)
 {
     /// <summary>One that may be read, and never set.</summary>
     public bool ReadOnly { get; init; }
     /// <summary>One read and set by the engine's calls; it lies nowhere.</summary>
     public bool Property { get; init; }
+    /// <summary>For a handle to an asset, the asset's kind, as "texture".</summary>
+    public string Kind { get; init; } = "";
+    /// <summary>What it was called before.</summary>
+    internal IReadOnlyList<string>? Former { get; init; }
+
+    internal bool IsCalled(string name) => Name == name || Former?.Contains(name) == true;
 }
 
 public sealed record TypeInfo(string Name, TypeKind Kind, int Size, int Alignment, int Bits = 0, bool Signed = false)
@@ -35,11 +41,19 @@ public sealed record TypeInfo(string Name, TypeKind Kind, int Size, int Alignmen
 }
 
 /// <summary>A parameter; <see cref="Default"/> is what a call that leaves it unset gives, when the API says.</summary>
-public readonly record struct ParamInfo(string Name, string Type, JsonNode? Default = null);
+public readonly record struct ParamInfo(string Name, string Type, JsonNode? Default = null)
+{
+    /// <summary>For a handle to an asset, the asset's kind, as "sound".</summary>
+    public string Kind { get; init; } = "";
+}
 
 /// <summary>How the engine wants a node of its own to be shown and found; what is left empty is made of its name and its
 /// class.</summary>
-public sealed record NodeMark(string Title = "", string Group = "", string Icon = "", string Words = "", bool Common = false);
+public sealed record NodeMark(string Title = "", string Group = "", string Icon = "", string Words = "", bool Common = false)
+{
+    /// <summary>What its sockets are called, by their names, where that is not the name in words.</summary>
+    public IReadOnlyDictionary<string, string> Sockets { get; init; } = new Dictionary<string, string>();
+}
 
 public sealed record FunctionInfo(string Name, string Doc, List<ParamInfo> Params, string Result, uint Flags)
 {
@@ -55,11 +69,51 @@ public sealed record FunctionInfo(string Name, string Doc, List<ParamInfo> Param
 public sealed record EventInfo(string Name, string Doc, string Payload)
 {
     public NodeMark Node { get; init; } = new();
+    /// <summary>The function that sends it to one thing, which it takes first and what comes with it after; "" for one that only
+    /// everybody can be told of.</summary>
+    public string Send { get; init; } = "";
 }
 
-public sealed record HookInfo(string Name, string Doc, List<ParamInfo> Params, string Result);
+public sealed record HookInfo(string Name, string Doc, List<ParamInfo> Params, string Result)
+{
+    public NodeMark Node { get; init; } = new();
+}
 
-public sealed record ClassInfo(string Name, string Doc, string Type, string Base, List<FunctionInfo> Methods);
+public sealed record ClassInfo(string Name, string Doc, string Type, string Base, List<FunctionInfo> Methods)
+{
+    /// <summary>A script class of the game's own.</summary>
+    public bool IsScript { get; init; }
+    /// <summary>Its handles are those of things: a method that is told of none is of the thing the graph is on.</summary>
+    public bool IsOfThings { get; init; }
+    /// <summary>What can be read of a script on a thing, and set.</summary>
+    public IReadOnlyList<ScriptField> Fields { get; init; } = [];
+    public NodeMark Node { get; init; } = new();
+}
+
+/// <summary>A field of a script class: its methods get_name and set_name read and set it. One without the second can only be
+/// read.</summary>
+public sealed record ScriptField(string Class, string Name, string Type, string Doc)
+{
+    public bool CanSet { get; init; }
+    public string Kind { get; init; } = "";
+    /// <summary>"Night.power".</summary>
+    public string FullName => Class + "." + Name;
+    internal string Getter => $"{Class}.{Get}{Name}";
+    internal string Setter => $"{Class}.{Set}{Name}";
+    internal const string Get = "get_", Set = "set_";
+}
+
+/// <summary>A list the engine holds, by the type of its handle, and the type of what is in it. Its functions are called after
+/// it: list.count(list), list.at(list, index), list.add(list, item), list.remove(list, item), list.has(list, item), and
+/// list.taken(list), a copy that nobody changes, with list.done(copy) once a loop over it is over.</summary>
+public sealed record ListInfo(string Type, string Item)
+{
+    /// <summary>What it is called in words, as "list of things".</summary>
+    public string Title { get; init; } = "";
+    internal const string Count = "count", At = "at", Add = "add", Remove = "remove", Has = "has", Taken = "taken", Done = "done";
+    internal static readonly string[] All = [Count, At, Add, Remove, Has, Taken, Done];
+    internal string Function(string what) => Type + "." + what;
+}
 
 /// <summary>A component a thing may have: what <see cref="Type"/>, a record, has as its fields.</summary>
 public sealed record ComponentInfo(string Name, string Doc, string Type)
@@ -68,7 +122,12 @@ public sealed record ComponentInfo(string Name, string Doc, string Type)
 }
 
 /// <summary>A field of a component, or one within a field that is a record: "position.x".</summary>
-public readonly record struct ComponentField(ComponentInfo Component, string Path, string Type, bool CanSet);
+public readonly record struct ComponentField(ComponentInfo Component, string Path, string Type, bool CanSet)
+{
+    /// <summary>For a handle to an asset, the asset's kind.</summary>
+    public string Kind { get; init; } = "";
+    public string FullName => Component.Name + "." + Path;
+}
 
 public sealed class ApiDescription
 {
@@ -85,11 +144,17 @@ public sealed class ApiDescription
     public Dictionary<string, ComponentInfo> Components = [];
     public Dictionary<string, EventInfo> Events = [];
     public Dictionary<string, HookInfo> Hooks = [];
+    /// <summary>The lists the engine holds, by the type of a handle to one.</summary>
+    public Dictionary<string, ListInfo> Lists = [];
     public Dictionary<string, TypeInfo> Types = [];
     /// <summary>The kinds of nodes the engine and its plugins add, in the description's "nodes".</summary>
     public IReadOnlyList<NodeKind> Nodes = [];
     /// <summary>What was called otherwise before, by the old name: a graph that still says it finds it.</summary>
-    readonly Dictionary<string, string> formerFunctions = [], formerComponents = [], formerEvents = [];
+    readonly Dictionary<string, string> formerFunctions = [], formerComponents = [], formerEvents = [], formerFields = [];
+    readonly Dictionary<string, FunctionInfo> methods = [];
+    readonly Dictionary<string, ScriptField> scriptFields = [];
+    /// <summary>The functions that other nodes than a call stand for: a field's, a list's, those that send a message.</summary>
+    readonly HashSet<string> hidden = [];
 
     /// <summary>What the registry calls the scalars a node works in when nothing else says: a comparison's bool, a loop's index.</summary>
     public string Bool = "bool", Int = "int", Long = "long", Float = "float", Double = "double";
@@ -106,25 +171,31 @@ public sealed class ApiDescription
     public ComponentInfo? Component(string name) =>
         Components.GetValueOrDefault(name) ?? (formerComponents.TryGetValue(name, out string? now) ? Components.GetValueOrDefault(now) : null);
 
-    FunctionInfo? Present(string name)
-    {
-        if (Functions.TryGetValue(name, out var f)) return f;
-        int dot = name.LastIndexOf('.');
-        return dot > 0 && Classes.TryGetValue(name[..dot], out var c) ? c.Methods.Find(m => m.Name == name) : null;
-    }
+    FunctionInfo? Present(string name) => Functions.GetValueOrDefault(name) ?? methods.GetValueOrDefault(name);
 
-    (NodeSet Own, NodeSet Joined)? joined;
+    /// <summary>A script class's field by both names, "Night.power", or by those it had before.</summary>
+    public ScriptField? FieldOfScript(string name) =>
+        scriptFields.GetValueOrDefault(name) ?? (formerFields.TryGetValue(name, out string? now) ? scriptFields.GetValueOrDefault(now) : null);
+
+    public ListInfo? List(string type) => Lists.GetValueOrDefault(type);
+
+    sealed record Joined(NodeSet Own, NodeSet All);
+    /// <summary>The kinds last asked for. Threads that ask at once each make them, and either will do.</summary>
+    volatile Joined? joined;
 
     /// <summary>These kinds of nodes and the engine's.</summary>
     internal NodeSet NodesWith(NodeSet own)
     {
         if (Nodes.Count == 0) return own;
-        if (joined is not { } known || known.Own != own) joined = known = (own, own.With(Nodes));
-        return known.Joined;
+        if (joined is not { } known || known.Own != own) joined = known = new(own, own.With(Nodes));
+        return known.All;
     }
 
     /// <summary>Every function and method, methods by their whole name.</summary>
     public IEnumerable<FunctionInfo> AllFunctions() => Functions.Values.Concat(Classes.Values.SelectMany(c => c.Methods));
+
+    /// <summary>Whether a palette offers a call of it: not of those that nodes of other kinds stand for.</summary>
+    public bool IsOffered(FunctionInfo function) => !hidden.Contains(function.Name);
 
     /// <summary>The fields and properties of a component that a graph can hold the values of.</summary>
     public IEnumerable<ComponentField> FieldsOf(ComponentInfo component) =>
@@ -143,19 +214,22 @@ public sealed class ApiDescription
 
     ComponentField? Field(ComponentInfo component, string path)
     {
-        var (type, field, canSet) = (component.Type, default(FieldInfo), true);
+        var (type, canSet) = (component.Type, true);
+        FieldInfo? field = null;
+        var names = new List<string>();
         foreach (string name in path.Split('.'))
         {
             // What a property gives is a value of its own: nothing is set within it, or read.
-            if (field.Property || Type(type) is not { Kind: TypeKind.Record } record) return null;
-            field = record.Fields.Concat(record.Properties).FirstOrDefault(f => f.Name == name);
-            if (field.Name == null) return null;
+            if (field is { Property: true } || Type(type) is not { Kind: TypeKind.Record } record) return null;
+            field = record.Fields.Find(f => f.IsCalled(name)) ?? record.Properties.Find(f => f.IsCalled(name));
+            if (field == null) return null;
+            names.Add(field.Name);
             type = field.Type;
             canSet &= !field.ReadOnly;
         }
         if (Type(type) is not { } held || !IsHeld(held)) return null;
         // Text set in place would not outlast the call; a property's setter copies it.
-        return new(component, path, type, canSet && (field.Property || !KeepsText(held)));
+        return new(component, string.Join('.', names), type, canSet && (field!.Property || !KeepsText(held))) { Kind = field!.Kind };
     }
 
     /// <summary>Whether a copy of the value's bytes, and of its text, is the whole of it.</summary>
@@ -183,7 +257,10 @@ public sealed class ApiDescription
                                  Number(e, "bits"), IsSet(e, "signed")) { Item = GraphFile.Str(e, "item") };
             foreach (var f in GraphFile.Items(e, "fields"))
             {
-                var field = new FieldInfo(GraphFile.Str(f, "name"), GraphFile.Str(f, "type"), Number(f, "offset")) { ReadOnly = IsSet(f, "read_only"), Property = IsSet(f, "property") };
+                var field = new FieldInfo(GraphFile.Str(f, "name"), GraphFile.Str(f, "type"), Number(f, "offset"))
+                {
+                    ReadOnly = IsSet(f, "read_only"), Property = IsSet(f, "property"), Kind = GraphFile.Str(f, "kind"), Former = NodeKind.Strings(f, "former") is { Count: > 0 } former ? former : null,
+                };
                 if (field.Property) t.Properties.Add(field);
                 else if (f.TryGetProperty("offset", out _) && !f.TryGetProperty("bit_size", out _)) t.Fields.Add(field);
             }
@@ -201,21 +278,7 @@ public sealed class ApiDescription
             api.Functions[f.Name] = f;
             Former(e, api.formerFunctions, f.Name);
         }
-        foreach (var e in GraphFile.Items(r, "classes"))
-        {
-            string name = GraphFile.Str(e, "name");
-            var c = new ClassInfo(name, GraphFile.Str(e, "doc"), GraphFile.Str(e, "type"), GraphFile.Str(e, "base"), []);
-            foreach (var x in GraphFile.Items(e, "methods"))
-            {
-                var method = ReadFunction(x, api.Handle, name);
-                c.Methods.Add(method);
-                // By each name the class had, with each the method had.
-                string own = GraphFile.Str(x, "name");
-                foreach (string owner in NodeKind.Strings(e, "former").Prepend(name))
-                    foreach (string called in NodeKind.Strings(x, "former").Prepend(own)) api.formerFunctions[owner + "." + called] = method.Name;
-            }
-            api.Classes[name] = c;
-        }
+        foreach (var e in GraphFile.Items(r, "classes")) api.AddClass(GraphFile.Str(e, "name"), e);
         foreach (var e in GraphFile.Items(r, "components"))
         {
             var c = new ComponentInfo(GraphFile.Str(e, "name"), GraphFile.Str(e, "doc"), GraphFile.Str(e, "type")) { Node = Mark(e) };
@@ -224,15 +287,56 @@ public sealed class ApiDescription
         }
         foreach (var e in GraphFile.Items(r, "events"))
         {
-            var v = new EventInfo(GraphFile.Str(e, "name"), GraphFile.Str(e, "doc"), GraphFile.Str(e, "payload")) { Node = Mark(e) };
+            var v = new EventInfo(GraphFile.Str(e, "name"), GraphFile.Str(e, "doc"), GraphFile.Str(e, "payload")) { Node = Mark(e), Send = GraphFile.Str(e, "send") };
             api.Events[v.Name] = v;
+            if (v.Send.Length > 0) api.hidden.Add(v.Send);
             Former(e, api.formerEvents, v.Name);
         }
         foreach (var e in GraphFile.Items(r, "hooks"))
-            api.Hooks[GraphFile.Str(e, "name")] = new(GraphFile.Str(e, "name"), GraphFile.Str(e, "doc"), Params(e), GraphFile.Str(e, "result"));
+            api.Hooks[GraphFile.Str(e, "name")] = new(GraphFile.Str(e, "name"), GraphFile.Str(e, "doc"), Params(e), GraphFile.Str(e, "result")) { Node = Mark(e) };
+        foreach (var e in GraphFile.Items(r, "lists"))
+        {
+            var list = new ListInfo(GraphFile.Str(e, "type"), GraphFile.Str(e, "item")) { Title = GraphFile.Str(e, "title") };
+            api.Lists[list.Type] = list;
+            foreach (string what in ListInfo.All) api.hidden.Add(list.Function(what));
+        }
         api.Nodes = NodeSet.Read(r);
         api.NameScalars();
         return api;
+    }
+
+    void AddClass(string name, JsonElement e)
+    {
+        bool isScript = IsSet(e, "script");
+        var own = new List<FunctionInfo>();
+        var called = NodeKind.Strings(e, "former").Prepend(name).ToList();
+        foreach (var x in GraphFile.Items(e, "methods"))
+        {
+            var method = ReadFunction(x, Handle, name);
+            own.Add(method);
+            methods.TryAdd(method.Name, method);
+            // By each name the class had, with each the method had.
+            foreach (string owner in called)
+                foreach (string before in NodeKind.Strings(x, "former").Prepend(GraphFile.Str(x, "name")))
+                    if (owner + "." + before is var whole && whole != method.Name) formerFunctions[whole] = method.Name;
+        }
+        var fields = new List<ScriptField>();
+        foreach (var x in GraphFile.Items(e, "fields"))
+        {
+            var field = new ScriptField(name, GraphFile.Str(x, "name"), GraphFile.Str(x, "type"), GraphFile.Str(x, "doc")) { Kind = GraphFile.Str(x, "kind") };
+            if (!methods.ContainsKey(field.Getter)) continue;
+            field = field with { CanSet = methods.ContainsKey(field.Setter) };
+            fields.Add(field);
+            scriptFields[field.FullName] = field;
+            hidden.Add(field.Getter);
+            hidden.Add(field.Setter);
+            foreach (string owner in called)
+                foreach (string before in NodeKind.Strings(x, "former").Prepend(field.Name)) formerFields[owner + "." + before] = field.FullName;
+        }
+        Classes[name] = new(name, GraphFile.Str(e, "doc"), GraphFile.Str(e, "type"), GraphFile.Str(e, "base"), own)
+        {
+            IsScript = isScript, IsOfThings = isScript || IsSet(e, "of_things"), Fields = fields, Node = Mark(e),
+        };
     }
 
     static void Former(JsonElement e, Dictionary<string, string> names, string now)
@@ -240,9 +344,15 @@ public sealed class ApiDescription
         foreach (string name in NodeKind.Strings(e, "former")) names[name] = now;
     }
 
-    /// <summary>What the engine's mark says of a node: {"node": {"title": ..., "group": ..., "icon": ..., "words": ..., "common": true}}.</summary>
-    static NodeMark Mark(JsonElement e) => e.TryGetProperty("node", out var n)
-        ? new(GraphFile.Str(n, "title"), GraphFile.Str(n, "group"), GraphFile.Str(n, "icon"), GraphFile.Str(n, "words"), n.ValueKind == JsonValueKind.Object && NodeKind.Is(n, "common")) : new();
+    /// <summary>What the engine's mark says of a node: {"node": {"title": ..., "group": ..., "icon": ..., "words": ..., "common": true,
+    /// "sockets": {"x": "Across"}}}.</summary>
+    static NodeMark Mark(JsonElement e)
+    {
+        if (!e.TryGetProperty("node", out var n) || n.ValueKind != JsonValueKind.Object) return new();
+        var mark = new NodeMark(GraphFile.Str(n, "title"), GraphFile.Str(n, "group"), GraphFile.Str(n, "icon"), GraphFile.Str(n, "words"), NodeKind.Is(n, "common"));
+        return !n.TryGetProperty("sockets", out var sockets) || sockets.ValueKind != JsonValueKind.Object ? mark
+            : mark with { Sockets = sockets.EnumerateObject().Where(s => s.Value.ValueKind == JsonValueKind.String).ToDictionary(s => s.Name, s => s.Value.GetString()!) };
+    }
 
     /// <summary>The scalars by what the description has of them, so a C registry's "int32_t" is found as well as C#'s "int".</summary>
     void NameScalars()
@@ -259,6 +369,7 @@ public sealed class ApiDescription
             }
         // A handle's type is described only where something takes one.
         if (Handle.Length > 0) Scalar(Handle, TypeKind.Int, 8, 64, false);
+        foreach (string list in Lists.Keys) Scalar(list, TypeKind.Int, 8, 64, false);
         Scalar(Bool, TypeKind.Bool, 1, 8, false);
         Scalar(Int, TypeKind.Int, 4, 32, true);
         Scalar(Long, TypeKind.Int, 8, 64, true);
@@ -279,7 +390,7 @@ public sealed class ApiDescription
 
     static List<ParamInfo> Params(JsonElement e) =>
         [.. GraphFile.Items(e, "params").Select(p => new ParamInfo(GraphFile.Str(p, "name"), GraphFile.Str(p, "type"),
-                                                                   p.TryGetProperty("default", out var d) ? JsonNode.Parse(d.GetRawText()) : null))];
+                                                                   p.TryGetProperty("default", out var d) ? JsonNode.Parse(d.GetRawText()) : null) { Kind = GraphFile.Str(p, "kind") })];
 
     static bool IsSet(JsonElement e, string name) => e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.True;
 

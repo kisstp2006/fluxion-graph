@@ -88,7 +88,7 @@ public sealed class NodeCode
 
     /// <summary>What one of the engine's functions gives, or nothing. One that takes time is waited for: the row of such a
     /// node says "waits".</summary>
-    public NodeValue? Call(string name, params ReadOnlySpan<NodeValue> given) => function.CallOf(name, given) is { } value ? new(value) : null;
+    public NodeValue? Call(string name, params ReadOnlySpan<NodeValue> given) => function.CallOf(name, [.. given.ToArray().Select(v => v.Val)]) is { } value ? new(value) : null;
 
     /// <summary>Room for a value that is written more than once, as in a loop; it begins empty.</summary>
     public NodeValue Room(string type) => new(function.RoomOf(type));
