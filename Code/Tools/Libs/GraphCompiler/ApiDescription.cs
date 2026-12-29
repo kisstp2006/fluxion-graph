@@ -19,6 +19,8 @@ public sealed record FieldInfo(string Name, string Type, int Offset)
     public string Kind { get; init; } = "";
     /// <summary>For the id of a file, the endings such a file may have, as "wav"; none where any will do.</summary>
     public IReadOnlyList<string> Endings { get; init; } = [];
+    /// <summary>What it is in a new one of its record; null for nought.</summary>
+    public JsonNode? Default { get; init; }
     /// <summary>The engine's own: no node is offered for it.</summary>
     public bool Hidden { get; init; }
     /// <summary>What it was called before.</summary>
@@ -142,6 +144,8 @@ public readonly record struct ComponentField(ComponentInfo Component, string Pat
     /// <summary>For a handle to an asset, the asset's kind.</summary>
     public string Kind { get; init; } = "";
     public IReadOnlyList<string> Endings { get; init; } = [];
+    /// <inheritdoc cref="FieldInfo.Default"/>
+    public JsonNode? Default { get; init; }
     public string FullName => Component.Name + "." + Path;
 }
 
@@ -256,7 +260,7 @@ public sealed class ApiDescription
         }
         if (Type(type) is not { } held || !IsHeld(held)) return null;
         // Text set in place would not outlast the call; a property's setter copies it.
-        return new(component, string.Join('.', names), type, canSet && (field!.Property || !KeepsText(held))) { Kind = field!.Kind, Endings = field.Endings };
+        return new(component, string.Join('.', names), type, canSet && (field!.Property || !KeepsText(held))) { Kind = field!.Kind, Endings = field.Endings, Default = field.Default };
     }
 
     /// <summary>Whether a copy of the value's bytes, and of its text, is the whole of it.</summary>
@@ -282,12 +286,14 @@ public sealed class ApiDescription
         {
             var t = new TypeInfo(GraphFile.Str(e, "name"), Enum.Parse<TypeKind>(GraphFile.Str(e, "kind"), true), Number(e, "size"), Number(e, "alignment"),
                                  Number(e, "bits"), IsSet(e, "signed")) { Item = GraphFile.Str(e, "item") };
+            // It may be said of the whole record: a turn that turns nothing has a 1 in it.
+            var whole = Default(e) as JsonArray;
             foreach (var f in GraphFile.Items(e, "fields"))
             {
                 var field = new FieldInfo(GraphFile.Str(f, "name"), GraphFile.Str(f, "type"), Number(f, "offset"))
                 {
                     ReadOnly = IsSet(f, "read_only"), Property = IsSet(f, "property"), Hidden = IsSet(f, "hidden"), Kind = GraphFile.Str(f, "kind"),
-                    Endings = NodeKind.Strings(f, "endings"), Former = NodeKind.Strings(f, "former"),
+                    Endings = NodeKind.Strings(f, "endings"), Former = NodeKind.Strings(f, "former"), Default = Default(f) ?? (whole?.Count > t.Fields.Count ? whole[t.Fields.Count] : null),
                 };
                 if (field.Property) t.Properties.Add(field);
                 else if (f.TryGetProperty("offset", out _) && !f.TryGetProperty("bit_size", out _)) t.Fields.Add(field);
@@ -421,7 +427,9 @@ public sealed class ApiDescription
 
     static List<ParamInfo> Params(JsonElement e) =>
         [.. GraphFile.Items(e, "params").Select(p => new ParamInfo(GraphFile.Str(p, "name"), GraphFile.Str(p, "type"),
-                                                                   p.TryGetProperty("default", out var d) ? JsonNode.Parse(d.GetRawText()) : null) { Kind = GraphFile.Str(p, "kind"), Endings = NodeKind.Strings(p, "endings") })];
+                                                                   Default(p)) { Kind = GraphFile.Str(p, "kind"), Endings = NodeKind.Strings(p, "endings") })];
+
+    static JsonNode? Default(JsonElement e) => e.TryGetProperty("default", out var given) ? JsonNode.Parse(given.GetRawText()) : null;
 
     static bool IsSet(JsonElement e, string name) => e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.True;
 

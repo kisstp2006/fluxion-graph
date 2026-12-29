@@ -132,7 +132,7 @@ sealed class Module(Catalog catalog, bool watched)
     public static string Signature(IEnumerable<string> types, string result) => string.Join(",", types) + ":" + result;
 
     /// <summary>A value of t as JSON gives it, laid out as t is: a number, a bool, an enum's name, an array or object of a
-    /// record's fields, a UUID's text for a record of its bytes. Text is left zero, and added to <paramref name="texts"/> with where it goes.</summary>
+    /// record's fields, a UUID's text for a record of its bytes. A field that is not given is as in a new one. Text is left zero, and added to <paramref name="texts"/> with where it goes.</summary>
     public byte[] Bytes(TypeInfo t, JsonNode? v, List<(int At, string Text)> texts, uint node = 0)
     {
         var b = new byte[t.Size];
@@ -145,7 +145,11 @@ sealed class Module(Catalog catalog, bool watched)
 
     void Write(Span<byte> b, int at, TypeInfo t, JsonNode? v, List<(int At, string Text)> texts, uint node)
     {
-        if (v == null) return;
+        if (v == null)
+        {
+            if (t.Kind != TypeKind.Record) return;
+            v = new JsonObject();
+        }
         try
         {
             switch (t.Kind)
@@ -163,7 +167,8 @@ sealed class Module(Catalog catalog, bool watched)
                     for (int i = 0; i < t.Fields.Count; i++)
                     {
                         var fl = t.Fields[i];
-                        var x = v is JsonArray a ? (i < a.Count ? a[i] : null) : v[fl.Name];
+                        var x = (v is JsonArray a ? (i < a.Count ? a[i] : null) : v[fl.Name]) ?? fl.Default;
+                        if (x == null && Api.Type(fl.Type)?.Kind != TypeKind.Record) continue;
                         var ft = Type(fl.Type, node);
                         Write(b.Slice(fl.Offset, ft.Size), at + fl.Offset, ft, x, texts, node);
                     }
