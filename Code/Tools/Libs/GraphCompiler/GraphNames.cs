@@ -43,15 +43,15 @@ public static class GraphNames
     internal static IEnumerable<Problem> Faults(GraphFile file)
     {
         foreach (var v in file.Variables)
-            if (FaultIn(v.Name) is { } fault) yield return Of("", $"variable {v.Name}: {fault}", string.IsNullOrWhiteSpace(v.Name));
+            if (FaultIn(v.Name) is { } fault) yield return Of(new Subject(SubjectKind.Variable, v.Name), $"variable {v.Name}: {fault}", string.IsNullOrWhiteSpace(v.Name));
         foreach (var f in file.Functions)
             if (f.Kind == FunctionKind.Function && FaultIn(f.Name) is { } fault) yield return Of(f.Name, fault, f.Connectable || f.Name.Length == 0);
         foreach (var m in file.Messages)
-            if (FaultIn(m.Name) is { } fault) yield return Of("", $"message {m.Name}: {fault}", true);
+            if (FaultIn(m.Name) is { } fault) yield return Of(new Subject(SubjectKind.Message, m.Name), $"message {m.Name}: {fault}", true);
         foreach (var p in Twice("variables", file.Variables.Select(v => v.Name))) yield return p;
         foreach (var p in Twice("functions", file.Functions.Select(f => f.Name))) yield return p;
         foreach (string name in file.Messages.Select(m => m.Name).GroupBy(name => name, Comparer).Where(g => g.Count() > 1).Select(g => g.Key))
-            yield return Of("", $"two messages called {name}", true);
+            yield return Of(new Subject(SubjectKind.Message, name), $"two messages called {name}", true);
     }
 
     /// <summary>Those that differ in capitals alone. The same name twice is told where the things are laid out.</summary>
@@ -62,4 +62,5 @@ public static class GraphNames
     }
 
     static Problem Of(string function, FormattableString words, bool isWrong) => Problem.Of(function, 0, words) with { IsWarning = !isWrong };
+    static Problem Of(Subject subject, FormattableString words, bool isWrong) => Problem.Of(subject, words) with { IsWarning = !isWrong };
 }

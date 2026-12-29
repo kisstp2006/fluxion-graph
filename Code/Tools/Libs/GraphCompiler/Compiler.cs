@@ -26,9 +26,17 @@ public enum Repair
     PutBackValue,
 }
 
+/// <summary>What else than a function a graph has under a name.</summary>
+public enum SubjectKind { Variable, Message }
+
+/// <summary>A variable or a message of a graph.</summary>
+public readonly record struct Subject(SubjectKind Kind, string Name);
+
 /// <summary>What is wrong, and the node it is wrong at (0: the function as a whole, or without one the graph).</summary>
 public readonly record struct Problem(string Function, uint Node, string Message)
 {
+    /// <summary>The variable or message that it is about, where it is about one and not a function.</summary>
+    public Subject? Subject { get; init; }
     /// <summary>The pin of the node it is about; null for the node as a whole.</summary>
     public string? Pin { get; init; }
     /// <summary>The link it is about, if it is one.</summary>
@@ -43,6 +51,7 @@ public readonly record struct Problem(string Function, uint Node, string Message
     public FormattableString? Words { get; init; }
 
     internal static Problem Of(string function, uint node, FormattableString words) => new(function, node, FormattableString.Invariant(words)) { Words = words };
+    internal static Problem Of(Subject subject, FormattableString words) => Of("", 0, words) with { Subject = subject };
 
     public override string ToString() =>
         Function.Length == 0 ? Message : Node == 0 ? $"{Function}: {Message}" : $"{Function}, node {Node}: {Message}";

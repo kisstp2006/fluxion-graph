@@ -143,6 +143,7 @@ sealed unsafe partial class SoundTests
         foreach (var f in g.Functions) f.Put("entry");
         var result = GraphCompiler.Compile(g, world.Api);
         Check(result.Problems.Count == 3 && new[] { "two messages called Opened", "message x.y", "no.good" }.All(words => result.Problems.Any(p => p.Message.Contains(words) && !p.IsWarning)), Said(result));
+        Check(result.Problems.Where(p => p.Subject is { Kind: SubjectKind.Message }).Select(p => p.Subject!.Value.Name).Order().SequenceEqual(["Opened", "x.y"]), "which message it is: " + Said(result));
         // "type" and "Graph" are for the engine to warn of.
         Check(result.Warnings.Count == 3 && new[] { "variable a.b", "speed, Speed", "do.it" }.All(words => result.Warnings.Any(p => p.Message.Contains(words) && p.IsWarning)), string.Join("; ", result.Warnings));
     }

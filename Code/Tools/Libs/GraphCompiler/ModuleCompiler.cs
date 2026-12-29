@@ -35,7 +35,7 @@ sealed class Module(Catalog catalog, bool watched)
         {
             if (!names.Add(v.Name))
             {
-                problems.Add(Problem.Of("", 0, $"two variables called {v.Name}"));
+                problems.Add(Problem.Of(new Subject(SubjectKind.Variable, v.Name), $"two variables called {v.Name}"));
                 continue;
             }
             Variables[v.Name] = (0, 0, Unknown);
@@ -45,7 +45,7 @@ sealed class Module(Catalog catalog, bool watched)
             }
             catch (CompileError e)
             {
-                problems.Add(Problem.Of("", 0, $"variable {v.Name}: {e.Words}"));
+                problems.Add(Problem.Of(new Subject(SubjectKind.Variable, v.Name), $"variable {v.Name}: {e.Words}"));
             }
         }
         foreach (var message in Catalog.File.Messages) LayMessage(message, problems);
@@ -56,7 +56,7 @@ sealed class Module(Catalog catalog, bool watched)
 
     void LayMessage(Message message, List<Problem> problems)
     {
-        void Tell(FormattableString words) => problems.Add(Problem.Of("", 0, $"message {message.Name}: {words}"));
+        void Tell(FormattableString words) => problems.Add(Problem.Of(new Subject(SubjectKind.Message, message.Name), $"message {message.Name}: {words}"));
         if (message.Params.Count > MostParams) Tell($"{message.Params.Count} values, more than the {MostParams} one can have");
         foreach (var twice in message.Params.GroupBy(p => p.Name).Where(g => g.Count() > 1)) Tell($"two values called {twice.Key}");
         var values = new List<ParamImage>();
