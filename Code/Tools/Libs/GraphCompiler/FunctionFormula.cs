@@ -163,8 +163,6 @@ sealed partial class FunctionCompiler
 
     static readonly Dictionary<string, Calc> Calcs = Enum.GetValues<Calc>().ToDictionary(calc => calc.ToString().ToLowerInvariant());
 
-    static string Capital(string name) => char.ToUpperInvariant(name[0]) + name[1..];
-
     CompileError NotOf(string what, TypeInfo t) => Error($"{what} does not work on a {t.Name}");
 
     /// <summary>What a function of one value gives: of the same type, but a vector's length.</summary>
@@ -202,8 +200,8 @@ sealed partial class FunctionCompiler
             case Sc.F32 or Sc.F64:
             {
                 var r = Alloc(t);
-                if (Calcs.TryGetValue(op, out var calc)) Op(Enum.Parse<Op>("Calc" + c), r, a, Zero(c), (uint)calc);
-                else Op(Enum.Parse<Op>(Capital(op) + c), r, a);
+                if (Calcs.TryGetValue(op, out var calc)) Op(OpOf("calc", c), r, a, Zero(c), (uint)calc);
+                else Op(OpOf(op, c), r, a);
                 return r;
             }
         }
@@ -212,8 +210,8 @@ sealed partial class FunctionCompiler
         if (op is not ("neg" or "abs")) return One(op, Cast(a, Type(api.Double)));
         var x = Worked(a);
         var whole = Alloc(ScalarType(c));
-        Op(Enum.Parse<Op>("Neg" + c), whole, x);
-        if (op == "abs") Op(Enum.Parse<Op>("Max" + c), whole, whole, x);
+        Op(OpOf("neg", c), whole, x);
+        if (op == "abs") Op(OpOf("max", c), whole, whole, x);
         return whole with { Type = t };
     }
 
@@ -282,7 +280,7 @@ sealed partial class FunctionCompiler
         {
             var r = Alloc(op == "dot" ? Type(api.Float) : t);
             if (op == "dot") Op(Graph.Op.VDot, r, a, b, floats);
-            else if (op is "add" or "sub" or "mul" or "div") Op(Enum.Parse<Op>("V" + Capital(op)), r, a, b, floats);
+            else if (op is "add" or "sub" or "mul" or "div") Op(op switch { "add" => Graph.Op.VAdd, "sub" => Graph.Op.VSub, "mul" => Graph.Op.VMul, _ => Graph.Op.VDiv }, r, a, b, floats);
             else
                 for (int i = 0; i < floats; i++) Move(FloatOf(r, i), Two(op, FloatOf(a, i), FloatOf(b, i)));
             return r;
@@ -299,8 +297,8 @@ sealed partial class FunctionCompiler
     {
         Sc c = Class(a.Type);
         var r = Alloc(a.Type);
-        if (Calcs.TryGetValue(op, out var calc)) Op(Enum.Parse<Op>("Calc" + c), r, a, b, (uint)calc);
-        else if (op is "add" or "sub" or "mul" or "div" or "min" or "max") Op(Enum.Parse<Op>(Capital(op) + c), r, a, b);
+        if (Calcs.TryGetValue(op, out var calc)) Op(OpOf("calc", c), r, a, b, (uint)calc);
+        else if (op is "add" or "sub" or "mul" or "div" or "min" or "max") Op(OpOf(op, c), r, a, b);
         else throw NotOf(op, a.Type);
         return r;
     }
@@ -321,7 +319,7 @@ sealed partial class FunctionCompiler
             Move(r, op == "min" ? y : x);
             Bind(done);
         }
-        else if (op is "add" or "sub" or "mul" or "div" or "mod" or "min" or "max") Op(Enum.Parse<Op>(Capital(op) + c), r, x, y);
+        else if (op is "add" or "sub" or "mul" or "div" or "mod" or "min" or "max") Op(OpOf(op, c), r, x, y);
         else throw NotOf(op, t);
         return r with { Type = t };
     }
@@ -359,7 +357,7 @@ sealed partial class FunctionCompiler
         }
         if (op is "gt" or "ge") (a, b, op) = (b, a, op == "gt" ? "lt" : "le");
         if (!isSame && IsLargest(t)) (a, b) = (InOrder(a), InOrder(b));
-        Op(Enum.Parse<Op>(Capital(op) + c), d, a, b);
+        Op(OpOf(op, c), d, a, b);
         return d;
     }
 
@@ -399,7 +397,7 @@ sealed partial class FunctionCompiler
         while (texts.Count > MostJoined) texts = [Joined(texts[..MostJoined]), .. texts[MostJoined..]];
         if (texts.Count == 1) return texts[0];
         var d = Alloc(TextType());
-        Op(Graph.Op.Join, [d, texts.Count, .. texts.Select(text => (object)text)]);
+        Op(Graph.Op.Join, [d, texts.Count, .. texts]);
         return d;
     }
 }

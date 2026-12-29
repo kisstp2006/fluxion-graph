@@ -17,6 +17,20 @@ readonly record struct Slot(int Offset, bool Const)
 /// node that runs gave.</summary>
 readonly record struct Val(Slot Slot, TypeInfo Type, bool Changes = false);
 
+/// <summary>What an instruction works with: a place in the frame, a place in the code, or a number.</summary>
+readonly struct Operand
+{
+    public Slot? Slot { get; private init; }
+    public Label? Label { get; private init; }
+    public uint Number { get; private init; }
+
+    public static implicit operator Operand(Val v) => new() { Slot = v.Slot };
+    public static implicit operator Operand(Slot s) => new() { Slot = s };
+    public static implicit operator Operand(Label l) => new() { Label = l };
+    public static implicit operator Operand(uint number) => new() { Number = number };
+    public static implicit operator Operand(int number) => new() { Number = checked((uint)number) };
+}
+
 sealed class Label
 {
     public int Pc = -1;
@@ -52,10 +66,10 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
     readonly List<uint> code = [];
     readonly List<int> valueOperands = [];
     readonly List<byte> constants = [];
-    readonly Dictionary<string, int> constantAt = [];
+    readonly Dictionary<(string Bytes, ulong Few, int Size, int Align), int> constantAt = [];
     int valueSize;
     readonly Dictionary<End, Val> outputs = [], memo = [];
-    readonly Dictionary<(uint, string, int), Label> labels = [];
+    readonly Dictionary<(uint, string, int), Label> labels = new(f.Nodes.Count);
     readonly Dictionary<string, Val> locals = [];
     /// <summary>What is left to compile, the next on top: a node's ways on are put here and not gone into, so a run of
     /// thousands of nodes needs no deeper stack than one of two.</summary>
@@ -222,7 +236,11 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
     /// <summary>Bytes in the constants, shared with an equal one unless they are a local's, which code changes.</summary>
     Slot Constant(byte[] bytes, int align, bool shared = true)
     {
-        string key = Convert.ToHexString(bytes) + "/" + align;
+        // Nearly all are a number: no text is made to look for one.
+        ulong few = 0;
+        if (bytes.Length <= sizeof(ulong))
+            foreach (byte b in bytes) few = few << 8 | b;
+        var key = (bytes.Length <= sizeof(ulong) ? "" : Convert.ToHexString(bytes), few, bytes.Length, align);
         if (shared && constantAt.TryGetValue(key, out int at)) return new(at, true);
         align = Math.Clamp(Math.Max(align, bytes.Length >= 8 ? 8 : bytes.Length >= 4 ? 4 : 1), 1, 16);
         while (constants.Count % align != 0) constants.Add(0);
@@ -261,27 +279,33 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
         lineNode = node;
     }
 
-    void Op(Op op, params ReadOnlySpan<object> operands)
+    /// <summary>The operations that are there for each of the VM's numbers, by their name without it: "add" and F32.</summary>
+    static readonly Dictionary<(string Name, Sc Of), Op> OpsOf =
+        (from op in Enum.GetValues<Op>()
+         from of in Enum.GetValues<Sc>()
+         where op.ToString().EndsWith(of.ToString())
+         select (Key: (op.ToString()[..^of.ToString().Length].ToLowerInvariant(), of), op)).ToDictionary(x => x.Key, x => x.op);
+
+    static Op OpOf(string name, Sc of) => OpsOf[(name, of)];
+
+    void Op(Op op, params ReadOnlySpan<Operand> operands)
     {
         Line();
         code.Add((uint)op);
         foreach (var o in operands)
-            switch (o)
+        {
+            if (o.Slot is { } slot)
             {
-                case Val v: Operand(v.Slot); break;
-                case Slot s: Operand(s); break;
-                case Label l:
-                    if (l.Pc < 0) l.Patches.Add(code.Count);
-                    code.Add((uint)Math.Max(l.Pc, 0));
-                    break;
-                default: code.Add(Convert.ToUInt32(o)); break;
+                if (!slot.Const) valueOperands.Add(code.Count);
+                code.Add((uint)slot.Offset);
             }
-    }
-
-    void Operand(Slot s)
-    {
-        if (!s.Const) valueOperands.Add(code.Count);
-        code.Add((uint)s.Offset);
+            else if (o.Label is { } label)
+            {
+                if (label.Pc < 0) label.Patches.Add(code.Count);
+                code.Add((uint)Math.Max(label.Pc, 0));
+            }
+            else code.Add(o.Number);
+        }
     }
 
     void Bind(Label l)
@@ -435,7 +459,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             {
                 var field = api.Field(n.Member)!.Value;
                 var t = Type(field.Type);
-                object of = Of(n);
+                var of = Of(n);
                 var v = Input(n, "value", t);
                 Ran(n);
                 Op(Graph.Op.SetF, Import(field), of, v);
@@ -476,7 +500,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             }
             case "component.add" or "component.remove":
             {
-                object of = Of(n);
+                var of = Of(n);
                 Ran(n);
                 Op(n.Kind == "component.add" ? Graph.Op.AddC : Graph.Op.DropC, ImportComponent(n), of);
                 Then(() => Chain(n, "then", k));
@@ -486,7 +510,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             {
                 var e = api.Event(n.Member)!;
                 uint im = m.Import(ImportKind.Event, e.Name, e.Payload);
-                object payload = e.Payload.Length > 0 ? Input(n, "payload", Type(e.Payload)) : ImageFormat.None;
+                Operand payload = e.Payload.Length > 0 ? Input(n, "payload", Type(e.Payload)) : ImageFormat.None;
                 Ran(n);
                 Op(Graph.Op.Emit, im, payload);
                 Then(() => Chain(n, "then", k));
@@ -523,7 +547,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
                 var e = api.Event(n.Member)!;
                 uint im = m.Import(ImportKind.Event, e.Name, e.Payload);
                 bool limited = nodes.Into(n.Id, "seconds") != null || n.Values.GetValueOrDefault("seconds") != null;
-                object seconds = limited ? Input(n, "seconds", Type(api.Float)) : ImageFormat.None;
+                Operand seconds = limited ? Input(n, "seconds", Type(api.Float)) : ImageFormat.None;
                 Val? payload = flow!.IsRead(new(n.Id, "payload")) || m.Watched && e.Payload.Length > 0 ? Output(n, "payload", Type(e.Payload)) : null;
                 var (came, late) = (Alloc(Type(api.Bool)), new Label());
                 Ran(n);
@@ -658,8 +682,12 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
     /// <summary>The list a node works in.</summary>
     ListInfo ListOf(Node n) => api.List(cat.WorkingType(f, n)) ?? throw Error($"no list is wired to it");
 
+    readonly Dictionary<Node, FormattableString?> faults = new(f.Nodes.Count);
+
     /// <summary>What is wrong with a node by what it names, whatever its pins are given; null for nothing.</summary>
-    FormattableString? Fault(Node n) => n.Kind switch
+    FormattableString? Fault(Node n) => faults.TryGetValue(n, out var known) ? known : faults[n] = FindFault(n);
+
+    FormattableString? FindFault(Node n) => n.Kind switch
     {
         _ when !cat.IsKnown(n.Kind) => $"a node of a kind this compiler does not know: {n.Kind}",
         _ when cat.Nodes.Find(n.Kind) is { Of.Count: > 0 } row && cat.WorkingType(f, n) is { Length: > 0 } type && api.Type(type) != null && !cat.Takes(row, type) =>

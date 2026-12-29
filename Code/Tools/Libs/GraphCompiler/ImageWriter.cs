@@ -2,6 +2,7 @@
 // The image laid out as fluxion_graph.h says: the header, then strings,
 // imports, functions, slots, variables, constants (16-aligned), code, lines
 // and sockets, little-endian.
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Fluxion.Graph.Compiler;
@@ -85,7 +86,7 @@ public sealed class ImageWriter
 
         var o = new MemoryStream((int)size);
         var w = new BinaryWriter(o);
-        void Words(params ReadOnlySpan<uint> words) { foreach (var x in words) w.Write(x); }
+        void Words(params ReadOnlySpan<uint> words) => w.Write(MemoryMarshal.AsBytes(words));
         void Named((uint Offset, uint Length) n) => Words(n.Offset, n.Length);
         void Pad(uint to) { while (o.Length < to) w.Write((byte)0); }
 
@@ -93,7 +94,7 @@ public sealed class ImageWriter
               sStrings, (uint)strings.Length, sImports, (uint)Imports.Count, sFunctions, (uint)Functions.Count, sSlots, slotCount,
               sVariables, (uint)Variables.Count, sConstants, (uint)consts.Length, sCode, codeCount, sLines, (uint)Lines.Count, sSockets, (uint)Sockets.Count,
               size, 0);
-        w.Write(strings.ToArray());
+        strings.WriteTo(o);
         Pad(sImports);
         foreach (var i in Imports)
         {
@@ -121,7 +122,7 @@ public sealed class ImageWriter
             Words(v.Offset, v.Size, initial[k], (v.Exported ? ImageFormat.VariableExported : 0) | (v.Hidden ? ImageFormat.VariableHidden : 0));
         }
         Pad(sConstants);
-        w.Write(consts.ToArray());
+        consts.WriteTo(o);
         foreach (var f in Functions) Words(f.Code);
         foreach (var l in Lines) Words(l.Function, l.Pc, l.Node);
         foreach (var s in Sockets)
@@ -131,6 +132,7 @@ public sealed class ImageWriter
             Words(s.Offset);
         }
         w.Flush();
-        return o.ToArray();
+        // It has just this length.
+        return o.Length == o.GetBuffer().Length ? o.GetBuffer() : o.ToArray();
     }
 }

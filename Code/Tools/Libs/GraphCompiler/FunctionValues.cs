@@ -91,7 +91,7 @@ sealed partial class FunctionCompiler
         if (b == Sc.B)
         {
             var d = Alloc(to);
-            Op(Enum.Parse<Op>("Ne" + a), d, v, Zero(a));
+            Op(OpOf("ne", a), d, v, Zero(a));
             return d;
         }
         if (a == Sc.B) (v, a) = (To(v, a, Sc.I32), Sc.I32);
@@ -103,7 +103,7 @@ sealed partial class FunctionCompiler
     Val To(Val v, Sc from, Sc to)
     {
         var d = Alloc(ScalarType(to));
-        Op(Enum.Parse<Op>($"{from}To{to}"), d, v);
+        Op(OpOf(from switch { Sc.I32 => "i32to", Sc.I64 => "i64to", Sc.F32 => "f32to", Sc.F64 => "f64to", _ => "bto" }, to), d, v);
         return d;
     }
 
@@ -113,8 +113,8 @@ sealed partial class FunctionCompiler
     {
         Sc c = Class(to);
         int bits = 8 * to.Size;
-        if (to.IsSigned ? to.Size < SizeOf(c) : true) Op(Enum.Parse<Op>("Max" + c), v, v, Whole(c, to.IsSigned ? -(1L << bits - 1) : 0));
-        if (to.Size < SizeOf(c)) Op(Enum.Parse<Op>("Min" + c), v, v, Whole(c, (1L << (to.IsSigned ? bits - 1 : bits)) - 1));
+        if (to.IsSigned ? to.Size < SizeOf(c) : true) Op(OpOf("max", c), v, v, Whole(c, to.IsSigned ? -(1L << bits - 1) : 0));
+        if (to.Size < SizeOf(c)) Op(OpOf("min", c), v, v, Whole(c, (1L << (to.IsSigned ? bits - 1 : bits)) - 1));
         return v with { Type = to };
     }
 
@@ -146,14 +146,19 @@ sealed partial class FunctionCompiler
         }
     }
 
+    /// <summary>One for all: while an output is worked out, others are, on top of what is left of it.</summary>
+    readonly Stack<(End Output, bool Ready)> toWorkOut = new();
+
     /// <summary>The value nodes an output is worked out from, those they need first: so none asks for one that asks for
     /// another, thousands deep.</summary>
     void WorkOutBefore(End output)
     {
-        var open = new Stack<(End Output, bool Ready)>();
+        var open = toWorkOut;
+        int bottom = open.Count;
         open.Push((output, false));
-        while (open.TryPop(out var at))
+        while (open.Count > bottom)
         {
+            var at = open.Pop();
             if (nodes.Node(at.Output.Node) is not { } n || n.Kind == "local.get" || !cat.IsPure(n) || memo.ContainsKey(at.Output) || flow!.IsInRing(n)) continue;
             if (at.Ready) Value(at.Output);
             else
@@ -259,7 +264,7 @@ sealed partial class FunctionCompiler
             case "component.get":
             {
                 var field = api.Field(n.Member)!.Value;
-                object of = Of(n);
+                var of = Of(n);
                 var d = Alloc(Type(field.Type));
                 Op(Graph.Op.GetF, Import(field), of, d);
                 return d;
@@ -276,7 +281,7 @@ sealed partial class FunctionCompiler
             }
             case "component.has":
             {
-                object of = Of(n);
+                var of = Of(n);
                 var d = Alloc(Type(api.Bool));
                 Op(Graph.Op.HasC, ImportComponent(n), of, d);
                 return d;
@@ -304,7 +309,7 @@ sealed partial class FunctionCompiler
     }
 
     /// <summary>The thing whose component a node is about; without a wire what SELF gives, which the VM knows by itself.</summary>
-    object Of(Node n)
+    Operand Of(Node n)
     {
         var handle = Type(api.Handle);
         if (handle.Size != 8) throw Error($"a handle that is not 8 bytes");

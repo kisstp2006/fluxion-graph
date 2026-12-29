@@ -406,6 +406,9 @@ public readonly record struct Link(End From, End To);
 
 public readonly record struct End(uint Node, string Pin)
 {
+    /// <summary>The few pins of a node differ in length or in how they begin.</summary>
+    public override int GetHashCode() => (int)Node * 1009 + 31 * Pin.Length + (Pin.Length > 0 ? Pin[0] : 0);
+
     /// <summary>The number of the node an end of a link names, if it names one: for its faults to be told there.</summary>
     internal static uint? NodeOf(FileReader link, string name) => link.NumberIn(name, "node");
 
