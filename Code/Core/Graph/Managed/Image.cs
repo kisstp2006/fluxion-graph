@@ -18,7 +18,7 @@ public enum Op : uint
     VAdd, VSub, VMul, VDiv, VScale, VDot, VNeg, VLen,
     Text, InText, OutText, Await, Hear,
     GetF, SetF, HasC, AddC, DropC,
-    Now, Rand, There, EqText, TextOf, Join, CalcF32, CalcF64,
+    Now, Rand, There, EqText, TextOf, Join, CalcF32, CalcF64, Say,
     Count,
 }
 
@@ -45,11 +45,13 @@ public enum MarkKind : uint
 public static class ImageFormat
 {
     public const uint Magic = 0x42475846;
-    public const uint Version = 2;
+    public const uint Version = 3;
     /// <summary>In the header's flags: the image has marks, so what runs on it can be watched.</summary>
     public const uint HasMarks = 1;
     public const uint None = uint.MaxValue;
     public const uint FunctionHandler = 1;
+    /// <summary>In a function's flags: its author offers it to others, to be called when something happens to them.</summary>
+    public const uint FunctionConnectable = 4;
     public const uint VariableExported = 1;
     /// <summary>In a variable's flags: the compiler's own, for what a node keeps between calls, and nobody's to show.</summary>
     public const uint VariableHidden = 2;
@@ -62,7 +64,7 @@ public static class ImageFormat
 public struct ImageHeader
 {
     public uint Magic, Format, Size, Flags, InstanceSize, InstanceAlign;
-    public ImageSection Strings, Imports, Functions, Slots, Variables, Constants, Code, Lines, Sockets;
+    public ImageSection Strings, Imports, Functions, Slots, Variables, Constants, Code, Lines, Sockets, Messages;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -79,7 +81,25 @@ public struct ImageFunction
     public uint Flags, Event, Code, CodeSize, FrameSize, Constants, ConstantsSize, Params, ParamCount, ResultSize;
 }
 
-[StructLayout(LayoutKind.Sequential)] public struct ImageSlot { public uint Offset, Size; }
+/// <summary>A parameter of a function, or of a message: that one has no place in a frame, and offset 0.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct ImageSlot
+{
+    public uint Offset, Size;
+    /// <summary>What its author calls it, or empty.</summary>
+    public ImageName Name;
+    /// <summary>What it is where a caller is given nothing for it: where in the constants, its text as a variable's;
+    /// <see cref="ImageFormat.None"/> for zero.</summary>
+    public uint Initial;
+}
+
+/// <summary>What a graph says to who listens. Its signature names its parameters' types and no result: "float:".</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct ImageMessage
+{
+    public ImageName Name, Signature;
+    public uint Params, ParamCount;
+}
 
 [StructLayout(LayoutKind.Sequential)]
 public struct ImageVariable
