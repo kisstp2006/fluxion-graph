@@ -261,8 +261,12 @@ static void test_run(void) {
     FX_CHECK(fx_scripting_host_call_hook(host, m2, update_hook, inst, dargs, NULL) == FX_SCRIPTING_RAISED);
     fx_scripting_host_unload(host, m2);
 
-    /* A reload: variables carried by name, a new one at its initial value,
+    /* A reload: variables carried by name, a new one at its initial value, and
+     * one that held its initial value at the new one, unless it is kept;
      * waiting calls dropped, handlers subscribed again. */
+    OK(fx_graph_instance_keep(other, S("speed"), true));
+    FX_CHECK(fx_graph_instance_keep(other, S("nope"), true) == FX_SCRIPTING_NOT_FOUND);
+    FX_CHECK(fx_graph_instance_keeps(other, S("speed")) && !fx_graph_instance_keeps(other, S("total")) && !fx_graph_instance_keeps(inst, S("speed")));
     OK(call(m, inst, "waiter", NULL, NULL));
     FX_CHECK(fx_graph_waiting(rt) == 1);
     float total = var_f(inst, "total");
@@ -271,11 +275,12 @@ static void test_run(void) {
     OK(fx_scripting_host_reload(host, m, image, len));
     free(image);
     FX_CHECK(fx_graph_waiting(rt) == 0);
-    FX_CHECK(var_f(inst, "total") == total && var_i(inst, "count") == count && var_f(inst, "speed") == 2 && var_i(inst, "extra") == 5);
+    FX_CHECK(var_f(inst, "total") == total && var_i(inst, "count") == count && var_f(inst, "speed") == 9 && var_i(inst, "extra") == 5);
+    FX_CHECK(var_f(other, "speed") == 2 && fx_graph_instance_keeps(other, S("speed")) && !fx_graph_instance_keeps(other, S("extra")));
     fx_scripting_emit(events, fx_scripting_api_event(api, S("hit")), &ten);
     FX_CHECK(var_f(inst, "total") == total + 10);
     OK(fx_scripting_host_call_hook(host, m, update_hook, inst, dargs, NULL));
-    FX_CHECK(var_f(inst, "total") == total + 11 && var_i(inst, "count") == count + 1);
+    FX_CHECK(var_f(inst, "total") == total + 14.5f && var_i(inst, "count") == count + 1);
 
     fx_graph_instance_destroy(other);
     fx_graph_instance_destroy(inst);

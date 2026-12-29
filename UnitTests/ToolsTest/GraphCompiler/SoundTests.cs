@@ -744,6 +744,60 @@ sealed unsafe partial class SoundTests(World world)
         catch (InvalidOperationException e) { said = e.Message; }
         Check(said == "asked" && first.Tick(5, _ => true) == 1, "what it throws comes out, and nothing went on");
         world.Vm.Tick(1);
+
+        // What it asks as the time may be another clock's than that of its waits.
+        g = Graph(("step", "int"));
+        f = Hook(g, out last);
+        Next(f, ref last, "flow.every").Set("seconds", 3.0);
+        var more = Node(f, "math.add").Set("b", 1);
+        f.Link(Node(f, "var.get", "step"), "value", more, "a");
+        f.Link(more, "value", Next(f, ref last, "var.set", "step"), "value");
+        module = world.Load(GraphCompiler.Compile(g, world.Api).Image!);
+        using var often = Start(first);
+        int After(double seconds)
+        {
+            first.Tick(seconds);
+            world.Host.CallHook(module, world.RunHook, (void*)often.Pointer);
+            return World.Get<int>(often, "step");
+        }
+        Check(After(0) == 1 && After(2) == 1, "every three seconds, at once and later");
+        often.SetTime(second);
+        Check(After(20) == 1 && second.Tick(0.9) == 0 && After(0) == 1, "it goes on from what it said, by the other");
+        second.Tick(0.2);
+        Check(After(0) == 2, "until its rest has passed");
+    }
+
+    /// <summary>The code begins with other values: a variable that holds what it began with has the new one, unless it was to keep that.</summary>
+    void NewInitialValuesTest()
+    {
+        byte[] Image(int step, string note, int count)
+        {
+            var g = new GraphFile { Name = "door" };
+            g.Variables.Add(new Variable { Name = "note", Type = "ReflectStr", Default = note });
+            g.Variables.Add(new Variable { Name = "step", Type = "int", Default = step });
+            g.Variables.Add(new Variable { Name = "count", Type = "int", Default = count });
+            if (count > 2) g.Variables.Insert(0, new Variable { Name = "extra", Type = "int", Default = 9 });
+            Hook(g, out _);
+            return GraphCompiler.Compile(g, world.Api).Image!;
+        }
+        ulong module = world.Load(Image(0, "hello", 1));
+        using GraphInstance never = world.Vm.CreateInstance(module), changed = world.Vm.CreateInstance(module), kept = world.Vm.CreateInstance(module);
+        string Has(GraphInstance on) => $"{World.Get<int>(on, "step")} {World.Get<ReflectStr>(on, "note")} {World.Get<int>(on, "count")}";
+        var seven = 7;
+        changed.Set("step", &seven);
+        kept.Keep("step");
+        kept.Keep("note");
+        kept.Keep("count");
+        kept.Keep("count", false);
+        Check(kept.Keeps("step") && kept.Keeps("note") && !kept.Keeps("count") && !never.Keeps("step") && !never.Keeps("gone"), "which are kept");
+        Check(world.Host.Reload(module, Image(1, "good day", 2)) == ScriptingStatus.Ok, "reloaded");
+        Check((Has(never), Has(changed), Has(kept)) == ("1 good day 2", "7 good day 2", "0 hello 2"), $"{Has(never)}, {Has(changed)}, {Has(kept)}");
+        Check(kept.Keeps("step") && !kept.AtInitial("step") && never.AtInitial("note"), "still kept");
+        Check(world.Host.Reload(module, Image(0, "", 3)) == ScriptingStatus.Ok, "and again, with one before them");
+        Check((Has(never), Has(changed), Has(kept)) == ("0  3", "7  3", "0 hello 3") && kept.Keeps("note") && !kept.Keeps("extra"), $"{Has(never)}, {Has(changed)}, {Has(kept)}");
+        kept.Keep("step", false);
+        Check(world.Host.Reload(module, Image(4, "bye", 3)) == ScriptingStatus.Ok, "a third time");
+        Check((Has(never), Has(changed), Has(kept)) == ("4 bye 3", "7 bye 3", "4 hello 3"), $"{Has(never)}, {Has(changed)}, {Has(kept)}");
     }
 
     /// <summary>What the graph is on, in an engine none of whose functions takes a handle.</summary>

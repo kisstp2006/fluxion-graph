@@ -202,6 +202,13 @@ struct fx_graph_instance {
     listener *listeners;
     fx_scripting_subscription *subs;
     uint32_t sub_count;
+    /* A byte for each variable, 1 for one that keeps what it holds as a reload
+     * gives it another initial value; NULL while there is none. */
+    uint8_t *kept;
+    /* What NOW says: the seconds of this clock, and what the clocks before it
+     * had counted more. */
+    fx_graph_clock *time;
+    double ahead;
 };
 
 
@@ -1182,6 +1189,7 @@ static void unsubscribe_all(fx_graph_instance *inst) {
 static void free_instance(fx_graph_instance *inst) {
     if (inst->u) free_variables(inst->u, inst->memory);
     afree(inst->memory);
+    free(inst->kept);
     free(inst);
 }
 
@@ -1210,7 +1218,8 @@ static void rt_unload(void *context, void *unit_) {
             unsubscribe_all(inst);
             free_variables(u, inst->memory);
             afree(inst->memory);
-            inst->memory = NULL;
+            free(inst->kept);
+            inst->memory = inst->kept = NULL;
             inst->u = NULL;
         }
     /* A graph that runs may be in the middle of this code: it ends once the
@@ -1237,11 +1246,43 @@ static bool rt_find(void *context, void *unit_, fx_reflect_str name, const fx_re
     return false;
 }
 
-/* An instance's variables laid out for u: each at its initial value, or
- * what old held under the same name and type: the same type the registry
- * gave, so one a reload laid out otherwise starts at its initial value. A
- * variable moved takes its text along, which old_memory no longer holds. */
-static uint8_t *variables_for(const unit *u, const unit *old, uint8_t *old_memory) {
+/* n bytes the same as at, or all zero when at is NULL. */
+static bool bytes_are(const uint8_t *bytes, const uint8_t *at, size_t n) {
+    if (at) return memcmp(bytes, at, n) == 0;
+    for (size_t i = 0; i < n; i++)
+        if (bytes[i]) return false;
+    return true;
+}
+
+/* Whether variable i of u holds its initial value in memory: its text by what
+ * it says. */
+static bool is_initial(const unit *u, uint32_t i, const uint8_t *memory) {
+    const fx_graph_variable *v = &u->vars[i];
+    const text_span t = u->var_texts[i];
+    const uint8_t *at = memory + v->offset, *initial = v->initial == FX_GRAPH_NONE ? NULL : u->consts + v->initial;
+    uint32_t from = 0;
+    for (uint32_t k = 0; k < t.count; k++) {
+        uint32_t p = u->texts[t.first + k] - v->offset;
+        fx_reflect_str s;
+        fx_graph_name n = {0, 0};
+        memcpy(&s, at + p, sizeof s);
+        if (initial) memcpy(&n, initial + p, sizeof n);
+        if (!bytes_are(at + from, initial ? initial + from : NULL, p - from) || s.len != n.len ||
+            (s.len && memcmp(s.ptr, text(u, n), s.len) != 0))
+            return false;
+        from = p + (uint32_t)sizeof s;
+    }
+    return bytes_are(at + from, initial ? initial + from : NULL, v->size - from);
+}
+
+/* An instance's variables laid out for u: each at its initial value, or what
+ * inst, if any, holds under the same name and type, where that is another than
+ * its initial value there or is kept: the same type the registry gave, so one
+ * a reload laid out otherwise starts at its initial value. A variable moved
+ * takes its text along, which the instance no longer holds, and its mark in
+ * kept. */
+static uint8_t *variables_for(const unit *u, const fx_graph_instance *inst, uint8_t *kept) {
+    const unit *old = inst ? inst->u : NULL;
     const fx_graph_header *h = u->h;
     uint8_t *m = aalloc(h->instance_size ? h->instance_size : 1);
     if (!m) return NULL;
@@ -1253,10 +1294,12 @@ static uint8_t *variables_for(const unit *u, const unit *old, uint8_t *old_memor
         while (old && k < old->h->variables.count &&
                !(u->var_types[i] == old->var_types[k] && same(text(u, v->name), v->name.len, text(old, old->vars[k].name), old->vars[k].name.len)))
             k++;
-        if (old && k < old->h->variables.count) {
-            memcpy(m + v->offset, old_memory + old->vars[k].offset, v->size);
+        const bool keeps = old && k < old->h->variables.count && inst->kept && inst->kept[k];
+        if (keeps || (old && k < old->h->variables.count && !is_initial(old, k, inst->memory))) {
+            memcpy(m + v->offset, inst->memory + old->vars[k].offset, v->size);
             const text_span moved = old->var_texts[k];
-            for (uint32_t j = 0; j < moved.count; j++) memset(old_memory + old->texts[moved.first + j], 0, sizeof(fx_reflect_str));
+            for (uint32_t j = 0; j < moved.count; j++) memset(inst->memory + old->texts[moved.first + j], 0, sizeof(fx_reflect_str));
+            if (keeps) kept[i] = 1;
             continue;
         }
         if (v->initial == FX_GRAPH_NONE) continue;
@@ -1311,11 +1354,17 @@ static void rt_migrate(void *context, void *old_unit, void *new_unit) {
         look_away(inst);
         cut = cut_off(inst, cut);
         inst->sub_count = 0;
-        uint8_t *m = variables_for(u, old, inst->memory);
-        if (!m) continue; /* out of memory: activate gives it fresh variables */
+        uint8_t *kept = inst->kept ? calloc((size_t)u->h->variables.count + 1, 1) : NULL;
+        uint8_t *m = inst->kept && !kept ? NULL : variables_for(u, inst, kept);
+        if (!m) { /* out of memory: activate gives it fresh variables */
+            free(kept);
+            continue;
+        }
         free_variables(old, inst->memory);
         afree(inst->memory);
+        free(inst->kept);
         inst->memory = m;
+        inst->kept = kept;
         inst->u = u;
     }
     const size_t ended = u->cut = before - rt->waiting;
@@ -1363,7 +1412,9 @@ static void rt_activate(void *context, fx_scripting_host *host, fx_scripting_mod
             if (!m) continue;
             if (inst->u) free_variables(inst->u, inst->memory);
             afree(inst->memory);
+            free(inst->kept);
             inst->memory = m;
+            inst->kept = NULL;
             inst->u = u;
         }
         subscribe(inst);
@@ -1466,7 +1517,7 @@ fx_scripting_status fx_graph_instance_create(fx_graph_runtime *rt, fx_scripting_
     fx_graph_instance *inst = calloc(1, sizeof *inst);
     if (!inst) return FX_SCRIPTING_OUT_OF_MEMORY;
     if (!clock) clock = &rt->clock;
-    *inst = (fx_graph_instance){.rt = rt, .module = module, .self = self, .clock = clock, .next = rt->instances};
+    *inst = (fx_graph_instance){.rt = rt, .module = module, .self = self, .clock = clock, .next = rt->instances, .time = clock};
     if (info.unit && !(inst->memory = variables_for(info.unit, NULL, NULL))) {
         free(inst);
         return FX_SCRIPTING_OUT_OF_MEMORY;
@@ -1536,34 +1587,22 @@ fx_scripting_status fx_graph_instance_set(fx_graph_instance *inst, const char *n
     return assign_variable(inst->u, i, inst->memory, value) ? FX_SCRIPTING_OK : FX_SCRIPTING_OUT_OF_MEMORY;
 }
 
-/* n bytes the same as at, or all zero when at is NULL. */
-static bool bytes_are(const uint8_t *bytes, const uint8_t *at, size_t n) {
-    if (at) return memcmp(bytes, at, n) == 0;
-    for (size_t i = 0; i < n; i++)
-        if (bytes[i]) return false;
-    return true;
-}
-
 bool fx_graph_instance_at_initial(const fx_graph_instance *inst, const char *name, size_t len) {
     uint32_t i = variable_named(inst, name, len);
-    if (i == FX_GRAPH_NONE) return false;
-    const unit *u = inst->u;
-    const fx_graph_variable *v = &u->vars[i];
-    const text_span t = u->var_texts[i];
-    const uint8_t *at = inst->memory + v->offset, *initial = v->initial == FX_GRAPH_NONE ? NULL : u->consts + v->initial;
-    uint32_t from = 0;
-    for (uint32_t k = 0; k < t.count; k++) {
-        uint32_t p = u->texts[t.first + k] - v->offset;
-        fx_reflect_str s;
-        fx_graph_name n = {0, 0};
-        memcpy(&s, at + p, sizeof s);
-        if (initial) memcpy(&n, initial + p, sizeof n);
-        if (!bytes_are(at + from, initial ? initial + from : NULL, p - from) || s.len != n.len ||
-            (s.len && memcmp(s.ptr, text(u, n), s.len) != 0))
-            return false;
-        from = p + (uint32_t)sizeof s;
-    }
-    return bytes_are(at + from, initial ? initial + from : NULL, v->size - from);
+    return i != FX_GRAPH_NONE && is_initial(inst->u, i, inst->memory);
+}
+
+fx_scripting_status fx_graph_instance_keep(fx_graph_instance *inst, const char *name, size_t len, bool keeps) {
+    uint32_t i = variable_named(inst, name, len);
+    if (i == FX_GRAPH_NONE) return FX_SCRIPTING_NOT_FOUND;
+    if (!inst->kept && keeps && !(inst->kept = calloc(inst->u->h->variables.count, 1))) return FX_SCRIPTING_OUT_OF_MEMORY;
+    if (inst->kept) inst->kept[i] = keeps;
+    return FX_SCRIPTING_OK;
+}
+
+bool fx_graph_instance_keeps(const fx_graph_instance *inst, const char *name, size_t len) {
+    uint32_t i = variable_named(inst, name, len);
+    return i != FX_GRAPH_NONE && inst->kept && inst->kept[i];
 }
 
 static const char *const op_names[] = {

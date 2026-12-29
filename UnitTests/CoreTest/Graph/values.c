@@ -236,9 +236,24 @@ static void test_the_rest(void) {
     fx_graph_tick(rt, NULL, -3, NULL, NULL);
     fx_graph_tick(rt, clock, 2, NULL, NULL);
     FX_CHECK(call(on, &none, &x) && x == before + 0.25 && call(other, &none, &x) && x == 2);
+    /* The time of another clock goes on from what the last one said, and stands while that stands. */
+    fx_graph_instance_set_time(other, NULL);
+    FX_CHECK(call(other, &none, &x) && fabs(x - 2) < 1e-9);
+    fx_graph_tick(rt, clock, 5, NULL, NULL);
+    FX_CHECK(call(other, &none, &x) && fabs(x - 2) < 1e-9);
+    fx_graph_tick(rt, NULL, 0.5, NULL, NULL);
+    FX_CHECK(call(other, &none, &x) && fabs(x - 2.5) < 1e-9);
+    fx_graph_instance_set_time(on, clock);
+    fx_graph_instance_set_time(other, clock);
+    fx_graph_tick(rt, NULL, 7, NULL, NULL);
+    fx_graph_tick(rt, clock, 1, NULL, NULL);
+    FX_CHECK(call(on, &none, &x) && fabs(x - before - 1.75) < 1e-9 && call(other, &none, &x) && fabs(x - 3.5) < 1e-9);
+    /* Its clock gone it goes on by the runtime's own. */
+    fx_graph_clock_destroy(clock);
+    fx_graph_tick(rt, NULL, 1, NULL, NULL);
+    FX_CHECK(call(on, &none, &x) && fabs(x - before - 2.75) < 1e-9 && call(other, &none, &x) && fabs(x - 4.5) < 1e-9);
     fx_graph_instance_destroy(on);
     fx_graph_instance_destroy(other);
-    fx_graph_clock_destroy(clock);
 
     memset(&g, 0, sizeof g);
     gasm_function(&g, "f", "uint64_t:uint64_t", 48, (uint8_t[8]){0}, 8, &param, 1, 8);

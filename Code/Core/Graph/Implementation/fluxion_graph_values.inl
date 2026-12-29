@@ -155,7 +155,7 @@ static FX_NOINLINE uint32_t work_out(vm_stack *st, unit *u, fx_graph_instance *i
     if (ip[0] == FX_GRAPH_OP_SAY || ip[0] == FX_GRAPH_OP_THERE || ip[0] == FX_GRAPH_OP_TEXT_OF) st->thing = 0;
     switch (ip[0]) {
     case FX_GRAPH_OP_SAY: return tell_said(u, inst, base, fo, ip) ? length : 0;
-    case FX_GRAPH_OP_NOW: st_f64(to, inst->clock ? inst->clock->seconds : 0); return length;
+    case FX_GRAPH_OP_NOW: st_f64(to, inst->clock ? inst->time->seconds + inst->ahead : 0); return length;
     case FX_GRAPH_OP_RAND: st_f64(to, (double)(chance(rt) >> 11) * 0x1p-53); return length;
     case FX_GRAPH_OP_THERE: {
         const uint64_t thing = thing_of(inst, f, ip[2]);

@@ -77,6 +77,7 @@ static unsafe partial class Native
     [LibraryImport(Lib)] internal static partial void fx_graph_begin_frame(void* runtime, void* clock);
     [LibraryImport(Lib)] internal static partial int fx_graph_clock_create(void* runtime, void** clock);
     [LibraryImport(Lib)] internal static partial void fx_graph_clock_destroy(void* clock);
+    [LibraryImport(Lib)] internal static partial void fx_graph_instance_set_time(void* instance, void* clock);
     [LibraryImport(Lib)] internal static partial ulong fx_graph_later(void* runtime);
     [LibraryImport(Lib)] internal static partial byte fx_graph_finish(void* runtime, ulong number, void* result);
     [LibraryImport(Lib)] internal static partial byte fx_graph_fail(void* runtime, ulong number, byte* message, nuint len);
@@ -97,6 +98,8 @@ static unsafe partial class Native
     [LibraryImport(Lib)] internal static partial byte fx_graph_instance_variable(void* instance, byte* name, nuint len, Value* value);
     [LibraryImport(Lib)] internal static partial int fx_graph_instance_set(void* instance, byte* name, nuint len, void* value);
     [LibraryImport(Lib)] internal static partial byte fx_graph_instance_at_initial(void* instance, byte* name, nuint len);
+    [LibraryImport(Lib)] internal static partial int fx_graph_instance_keep(void* instance, byte* name, nuint len, byte keeps);
+    [LibraryImport(Lib)] internal static partial byte fx_graph_instance_keeps(void* instance, byte* name, nuint len);
     [LibraryImport(Lib)] internal static partial ImageHeader* fx_graph_module_image(void* runtime, ulong module);
     [LibraryImport(Lib)] internal static partial uint fx_graph_node_at(ImageHeader* image, uint function, uint pc);
 }
@@ -598,6 +601,14 @@ public sealed unsafe class GraphInstance : IDisposable
         if (seen != null && seen.Runtime != runtime) throw new ArgumentException("what another runtime's graphs are seen by", nameof(seen));
         Native.Check(Native.fx_graph_instance_set_seen(Handle, seen == null ? null : seen.Handle), "see a graph");
     }
+    /// <summary>From here on what a graph asks as the time is that of <paramref name="clock"/> in this instance, whichever
+    /// counts its waits: for a host in whose worlds time stands still for some, as in a pause. It goes on from what it
+    /// said before.</summary>
+    public void SetTime(GraphClock clock)
+    {
+        if (clock.Runtime != runtime) throw new ArgumentException("a clock of another runtime", nameof(clock));
+        Native.fx_graph_instance_set_time(Handle, clock.Handle);
+    }
     /// <summary>What a host's CallHook and an entry take as their instance.</summary>
     public nint Pointer => (nint)Handle;
     /// <summary>Its variables, as the image lays them out, until the next reload. Their text is read here, and written
@@ -626,6 +637,22 @@ public sealed unsafe class GraphInstance : IDisposable
     {
         var bytes = System.Text.Encoding.UTF8.GetBytes(name);
         fixed (byte* p = bytes) return Native.fx_graph_instance_at_initial(Handle, p, (nuint)bytes.Length) != 0;
+    }
+
+    /// <summary>Whether a variable keeps what it holds, over every reload: for what a level or a person gave it. One
+    /// that does not has the new code's initial value where it holds the old one's, also where the graph moved it away
+    /// and back, as nothing takes note of each write.</summary>
+    public void Keep(string name, bool keeps = true)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(name);
+        fixed (byte* p = bytes) Native.Check(Native.fx_graph_instance_keep(Handle, p, (nuint)bytes.Length, (byte)(keeps ? 1 : 0)), $"keep the variable {name}");
+    }
+
+    /// <summary>Whether <see cref="Keep"/> was said of a variable.</summary>
+    public bool Keeps(string name)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(name);
+        fixed (byte* p = bytes) return Native.fx_graph_instance_keeps(Handle, p, (nuint)bytes.Length) != 0;
     }
 
     /// <summary>An event for this instance alone: its calls that wait for it have it, the payload copied. How many.

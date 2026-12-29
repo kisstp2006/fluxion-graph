@@ -408,11 +408,12 @@ void fx_graph_clock_destroy(fx_graph_clock *clock) {
     if (!clock || clock->gone) return;
     fx_graph_runtime *rt = clock->rt;
     fiber *cut = NULL;
-    for (fx_graph_instance *inst = rt->instances; inst; inst = inst->next)
-        if (inst->clock == clock) {
-            cut = cut_off(inst, cut);
-            inst->clock = &rt->clock;
-        }
+    for (fx_graph_instance *inst = rt->instances; inst; inst = inst->next) {
+        if (inst->time == clock) fx_graph_instance_set_time(inst, NULL);
+        if (inst->clock != clock) continue;
+        cut = cut_off(inst, cut);
+        inst->clock = &rt->clock;
+    }
     fx_graph_clock **at = &rt->clocks;
     while (*at != clock) at = &(*at)->next;
     *at = clock->next;
@@ -420,6 +421,12 @@ void fx_graph_clock_destroy(fx_graph_clock *clock) {
     clock->gone = true;
     if (!clock->ticking) free_clock(clock);
     end_all(rt, cut);
+}
+
+void fx_graph_instance_set_time(fx_graph_instance *inst, fx_graph_clock *clock) {
+    if (!clock) clock = &inst->rt->clock;
+    inst->ahead += inst->time->seconds - clock->seconds;
+    inst->time = clock;
 }
 
 void fx_graph_begin_frame(fx_graph_runtime *rt, fx_graph_clock *clock) {
