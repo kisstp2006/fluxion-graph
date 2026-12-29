@@ -19,7 +19,7 @@ typedef struct gasm {
     uint32_t nstr;
     fx_graph_import imports[16];
     uint32_t nimp;
-    fx_graph_function fns[16];
+    fx_graph_function fns[32];
     uint32_t nfn;
     fx_graph_slot slots[64];
     uint32_t nslot;

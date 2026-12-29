@@ -296,6 +296,11 @@ struct text_chunk {
 typedef struct vm_stack {
     uint8_t *base;
     size_t top;
+    /* Where the component a field was last reached in is, and on which thing; 0
+     * once anything ran that may have moved it. */
+    uint64_t thing;
+    uint8_t *found;
+    const component *found_as;
     /* The chunk text is copied into, and how much of it is taken. */
     text_chunk *fill;
     uint32_t used;
@@ -475,6 +480,7 @@ static FX_ALWAYS_INLINE fx_graph_outcome run(unit *u, fx_graph_instance *inst, u
     }
     fx_graph_outcome how = execute(st, u, inst, base, 0, 0, result);
     st->top = before;
+    st->thing = 0;
     /* What it gives comes too late for who called it: nothing rather than what was there. */
     if (FX_UNLIKELY(how == FX_GRAPH_WAITS || how == FX_GRAPH_CANCELLED) && result) memset(result, 0, fn->result_size);
     return how;

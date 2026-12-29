@@ -333,6 +333,7 @@ static void resume(fx_graph_runtime *rt, vm_stack *st, fiber *w) {
             /* Its frames are on the stack: where they were has room for its result. */
             if (ok) how = execute(st, w->u, w->inst, base, w->frame, w->pc, w->ended ? w->frames : NULL);
             st->top = before;
+            st->thing = 0;
         }
         if (!ok) raise_at_node(w->u, function, w->pc - 1, FX_GRAPH_ERROR_OUT_OF_MEMORY, "no memory to go on after a wait");
     }

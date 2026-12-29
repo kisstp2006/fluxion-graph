@@ -151,6 +151,8 @@ static FX_NOINLINE uint32_t work_out(vm_stack *st, unit *u, fx_graph_instance *i
     fx_graph_runtime *rt = u->rt;
     const uint32_t length = 1 + fx_graph_op_operands(ip[0]) + (ip[0] == FX_GRAPH_OP_JOIN || ip[0] == FX_GRAPH_OP_SAY ? ip[2] : 0);
     const uint32_t function = ((const frame_head *)(base + fo))->function, pc = (uint32_t)(ip - (u->code + u->fns[function].code));
+    /* These run what is the engine's; the others only work out. */
+    if (ip[0] == FX_GRAPH_OP_SAY || ip[0] == FX_GRAPH_OP_THERE || ip[0] == FX_GRAPH_OP_TEXT_OF) st->thing = 0;
     switch (ip[0]) {
     case FX_GRAPH_OP_SAY: return tell_said(u, inst, base, fo, ip) ? length : 0;
     case FX_GRAPH_OP_NOW: st_f64(to, inst->clock ? inst->clock->seconds : 0); return length;
