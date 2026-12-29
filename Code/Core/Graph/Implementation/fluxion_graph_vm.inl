@@ -316,7 +316,7 @@ dispatch:
     }
 
     /* One body for all of them: with one for each, calls took a third longer. */
-    CASE(NOW) CASE(RAND) CASE(THERE) CASE(EQ_TEXT) CASE(TEXT_OF) CASE(JOIN) CASE(CALC_F32) CASE(CALC_F64) {
+    CASE(NOW) CASE(RAND) CASE(THERE) CASE(EQ_TEXT) CASE(TEXT_OF) CASE(JOIN) CASE(CALC_F32) CASE(CALC_F64) CASE(SAY) {
         CALLING_OUT();
         const uint32_t length = work_out(st, u, inst, base, fo, ip);
         if (FX_UNLIKELY(!length)) goto raised;

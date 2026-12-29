@@ -9,6 +9,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* A parameter's place in the frame, and its size. */
+typedef struct gasm_slot {
+    uint32_t offset, size;
+} gasm_slot;
+
 typedef struct gasm {
     char strings[4096];
     uint32_t nstr;
@@ -28,6 +33,8 @@ typedef struct gasm {
     uint32_t nline;
     fx_graph_socket sockets[64];
     uint32_t nsocket;
+    fx_graph_message messages[8];
+    uint32_t nmessage;
     uint32_t instance_size, instance_align, flags;
 } gasm;
 
@@ -67,15 +74,36 @@ static inline uint32_t gasm_variable(gasm *a, const char *name, const char *type
 
 /* A function begins: its constants first in its frame, params where they say. */
 static uint32_t gasm_function(gasm *a, const char *name, const char *signature, uint32_t frame, const void *constants, uint32_t constants_size,
-                              const fx_graph_slot *params, uint32_t param_count, uint32_t result_size) {
+                              const gasm_slot *params, uint32_t param_count, uint32_t result_size) {
     a->nconst = (a->nconst + 15) & ~15u;
     fx_graph_function *f = &a->fns[a->nfn];
     *f = (fx_graph_function){gasm_name(a, name), gasm_name(a, signature), 0, NONE, a->ncode, 0, frame, a->nconst, constants_size,
                              a->nslot, param_count, result_size};
     if (constants_size) memcpy(a->consts + a->nconst, constants, constants_size);
     a->nconst += constants_size;
-    for (uint32_t i = 0; i < param_count; i++) a->slots[a->nslot++] = params[i];
+    for (uint32_t i = 0; i < param_count; i++) a->slots[a->nslot++] = (fx_graph_slot){params[i].offset, params[i].size, {0, 0}, NONE};
     return a->nfn++;
+}
+
+/* A slot given a name, and an initial value of size bytes. */
+static inline void gasm_named(gasm *a, uint32_t slot, const char *name, const void *initial, uint32_t size) {
+    a->slots[slot].name = gasm_name(a, name);
+    if (!initial) return;
+    a->nconst = (a->nconst + 15) & ~15u;
+    a->slots[slot].initial = a->nconst;
+    memcpy(a->consts + a->nconst, initial, size);
+    a->nconst += size;
+}
+
+/* A message whose parameters are the next count slots, to be given after it. */
+static inline uint32_t gasm_message(gasm *a, const char *name, const char *signature, uint32_t count) {
+    a->messages[a->nmessage] = (fx_graph_message){gasm_name(a, name), gasm_name(a, signature), a->nslot, count};
+    return a->nmessage++;
+}
+
+static inline uint32_t gasm_value(gasm *a, uint32_t size) {
+    a->slots[a->nslot] = (fx_graph_slot){0, size, {0, 0}, NONE};
+    return a->nslot++;
 }
 
 static void gasm_end(gasm *a) {
@@ -119,6 +147,7 @@ static void *gasm_image(const gasm *a, size_t *len) {
     h.code = (fx_graph_section){gasm_place(&at, a->ncode * 4, 4), a->ncode};
     h.lines = (fx_graph_section){gasm_place(&at, a->nline * sizeof(fx_graph_line), 4), a->nline};
     h.sockets = (fx_graph_section){gasm_place(&at, a->nsocket * sizeof(fx_graph_socket), 4), a->nsocket};
+    h.messages = (fx_graph_section){gasm_place(&at, a->nmessage * sizeof(fx_graph_message), 4), a->nmessage};
     h.size = at;
     uint8_t *p = calloc(1, at);
     memcpy(p, &h, sizeof h);
@@ -131,6 +160,7 @@ static void *gasm_image(const gasm *a, size_t *len) {
     memcpy(p + h.code.offset, a->code, a->ncode * 4);
     memcpy(p + h.lines.offset, a->lines, a->nline * sizeof(fx_graph_line));
     memcpy(p + h.sockets.offset, a->sockets, a->nsocket * sizeof(fx_graph_socket));
+    memcpy(p + h.messages.offset, a->messages, a->nmessage * sizeof(fx_graph_message));
     *len = at;
     return p;
 }

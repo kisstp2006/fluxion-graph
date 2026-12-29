@@ -119,7 +119,7 @@ static void *lamp_graph(size_t *len) {
     uint32_t raised_to = gasm_socket(a, "value", "float", 12);
 
     /* brighten(thing, by): energy += by; watts = energy; gives energy */
-    gasm_function(a, "brighten", "uint64_t,float:float", 32, NULL, 0, (fx_graph_slot[]){{0, 8}, {8, 4}}, 2, 4);
+    gasm_function(a, "brighten", "uint64_t,float:float", 32, NULL, 0, (gasm_slot[]){{0, 8}, {8, 4}}, 2, 4);
     gasm_line(a, 7);
     E(a, OP(GETF), energy, 0, 12);
     E(a, OP(ADD_F32), 12, 12, 8);
@@ -140,14 +140,14 @@ static void *lamp_graph(size_t *len) {
 
     /* move(thing): at.y = 5; gives at */
     float five = 5;
-    gasm_function(a, "move", "uint64_t:vec2", 32, &five, 4, (fx_graph_slot[]){{8, 8}}, 1, 8);
+    gasm_function(a, "move", "uint64_t:vec2", 32, &five, 4, (gasm_slot[]){{8, 8}}, 1, 8);
     E(a, OP(SETF), at_y, 8, 0);
     E(a, OP(GETF), at, 8, 16);
     E(a, OP(RET), 16);
     gasm_end(a);
 
     /* paint(thing, colour): the property set, and read back */
-    gasm_function(a, "paint", "uint64_t,int32_t:int32_t", 16, NULL, 0, (fx_graph_slot[]){{0, 8}, {8, 4}}, 2, 4);
+    gasm_function(a, "paint", "uint64_t,int32_t:int32_t", 16, NULL, 0, (gasm_slot[]){{0, 8}, {8, 4}}, 2, 4);
     gasm_line(a, 10);
     E(a, OP(SETF), colour, 0, 8);
     E(a, OP(GETF), colour, 0, 12);
@@ -155,7 +155,7 @@ static void *lamp_graph(size_t *len) {
     gasm_end(a);
 
     /* swap(a, b): two things' labels, each read before either is set */
-    gasm_function(a, "swap", "uint64_t,uint64_t:", 48, NULL, 0, (fx_graph_slot[]){{0, 8}, {8, 8}}, 2, 0);
+    gasm_function(a, "swap", "uint64_t,uint64_t:", 48, NULL, 0, (gasm_slot[]){{0, 8}, {8, 8}}, 2, 0);
     E(a, OP(GETF), label, 0, 16);
     E(a, OP(GETF), label, 8, 32);
     E(a, OP(SETF), label, 0, 32);
@@ -164,21 +164,21 @@ static void *lamp_graph(size_t *len) {
     gasm_end(a);
 
     /* called(thing): the text of a plain field */
-    gasm_function(a, "called", "uint64_t:text", 32, NULL, 0, (fx_graph_slot[]){{0, 8}}, 1, 16);
+    gasm_function(a, "called", "uint64_t:text", 32, NULL, 0, (gasm_slot[]){{0, 8}}, 1, 16);
     E(a, OP(GETF), name, 0, 16);
     E(a, OP(RET), 16);
     gasm_end(a);
 
     /* has(thing), light(thing), put_out(thing) */
-    gasm_function(a, "has", "uint64_t:bool", 16, NULL, 0, (fx_graph_slot[]){{0, 8}}, 1, 1);
+    gasm_function(a, "has", "uint64_t:bool", 16, NULL, 0, (gasm_slot[]){{0, 8}}, 1, 1);
     E(a, OP(HASC), whole, 0, 8);
     E(a, OP(RET), 8);
     gasm_end(a);
-    gasm_function(a, "light", "uint64_t:", 16, NULL, 0, (fx_graph_slot[]){{0, 8}}, 1, 0);
+    gasm_function(a, "light", "uint64_t:", 16, NULL, 0, (gasm_slot[]){{0, 8}}, 1, 0);
     E(a, OP(ADDC), whole, 0);
     E(a, OP(RET), NONE);
     gasm_end(a);
-    gasm_function(a, "put_out", "uint64_t:", 16, NULL, 0, (fx_graph_slot[]){{0, 8}}, 1, 0);
+    gasm_function(a, "put_out", "uint64_t:", 16, NULL, 0, (gasm_slot[]){{0, 8}}, 1, 0);
     E(a, OP(DROPC), whole, 0);
     E(a, OP(RET), NONE);
     gasm_end(a);

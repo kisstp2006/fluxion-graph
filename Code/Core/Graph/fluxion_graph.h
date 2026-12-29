@@ -15,6 +15,8 @@
  *                 values there, on the instances an editor looks at.
  *   a clock       the time the waits of some instances are counted by: a
  *                 host with several worlds gives each its own.
+ *   said          told what graphs say: messages of their own, to pass on
+ *                 to who listens.
  *   an instance   a graph on an object: its variables, the value SELF
  *                 gives (an entity's handle), its event subscriptions; it
  *                 outlives a reload, its variables carried over by name.
@@ -48,7 +50,7 @@ extern "C" {
 #endif
 
 /* Changes whenever a declaration below does. */
-#define FX_GRAPH_ABI_VERSION 5
+#define FX_GRAPH_ABI_VERSION 6
 FX_GRAPH_API uint32_t fx_graph_abi_version(void);
 
 /* ------------------------------------------------------------------ the image */
@@ -56,7 +58,7 @@ FX_GRAPH_API uint32_t fx_graph_abi_version(void);
 /* "FXGB", as the first four bytes of an image. */
 #define FX_GRAPH_MAGIC 0x42475846u
 /* The image format this reads: an image of another is refused. */
-#define FX_GRAPH_FORMAT 2
+#define FX_GRAPH_FORMAT 3
 /* No import, function, offset or result. */
 #define FX_GRAPH_NONE UINT32_MAX
 
@@ -86,12 +88,13 @@ typedef struct fx_graph_header {
     fx_graph_section strings;   /* bytes */
     fx_graph_section imports;   /* fx_graph_import */
     fx_graph_section functions; /* fx_graph_function */
-    fx_graph_section slots;     /* fx_graph_slot: functions' parameters */
+    fx_graph_section slots;     /* fx_graph_slot: functions' and messages' parameters */
     fx_graph_section variables; /* fx_graph_variable */
     fx_graph_section constants; /* bytes, 16-aligned */
     fx_graph_section code;      /* uint32_t words, 4-aligned */
     fx_graph_section lines;     /* fx_graph_line, by function then pc */
     fx_graph_section sockets;   /* fx_graph_socket: what the marks show */
+    fx_graph_section messages;  /* fx_graph_message: what the graph says */
 } fx_graph_header;
 
 typedef enum fx_graph_import_kind {
@@ -118,6 +121,9 @@ typedef struct fx_graph_import {
 
 /* A function a hook, an event or another function calls. */
 #define FX_GRAPH_FUNCTION_HANDLER 1u /* event names the event it handles */
+/* Its author offers it to others, to be called when something happens to them.
+ * The VM makes nothing of it. */
+#define FX_GRAPH_FUNCTION_CONNECTABLE 4u
 
 typedef struct fx_graph_function {
     fx_graph_name name;
@@ -133,16 +139,32 @@ typedef struct fx_graph_function {
     /* Bytes from the constant section's start, copied to the frame's start
      * when it is called. */
     uint32_t constants, constants_size;
-    /* Its parameters: slots params .. params + param_count - 1, each a frame
-     * offset and size. */
+    /* Its parameters: slots params .. params + param_count - 1. */
     uint32_t params, param_count;
     /* Where RET leaves its result and how big it is; 0 for none. */
     uint32_t result_size;
 } fx_graph_function;
 
+/* A parameter of a function, or of a message. */
 typedef struct fx_graph_slot {
+    /* In the function's frame; a message's has no place, and 0. */
     uint32_t offset, size;
+    /* What its author calls it, or empty. */
+    fx_graph_name name;
+    /* What it is where a caller is given nothing for it: bytes from the constant
+     * section's start, with text as in a variable's; FX_GRAPH_NONE for zero. The
+     * VM only checks it: who calls gives every argument. */
+    uint32_t initial;
 } fx_graph_slot;
+
+/* What the graph says to who listens: SAY. */
+typedef struct fx_graph_message {
+    fx_graph_name name;
+    /* Its parameters' type names, as a function's, with no result: "float:". */
+    fx_graph_name signature;
+    /* Slots params .. params + param_count - 1. */
+    uint32_t params, param_count;
+} fx_graph_message;
 
 #define FX_GRAPH_VARIABLE_EXPORTED 1u
 /* The compiler's own, for what a node keeps between calls: not one of the
@@ -204,6 +226,9 @@ typedef struct fx_graph_socket {
  *                                 waits for an event its instance hears, for
  *                                 so long at most: came (B) says whether it
  *                                 did; if not, the payload is all zero
+ *   SAY message, N argc, F arg...  tells fx_graph_said_fn a message of the
+ *                                 image, at once: it goes on when who listens
+ *                                 has heard
  *   GETF import, F thing|NONE, F dst
  *   SETF import, F thing|NONE, F src
  *                                 a field of a component on a thing, a handle
@@ -270,7 +295,7 @@ typedef struct fx_graph_socket {
     X(VADD, 4) X(VSUB, 4) X(VMUL, 4) X(VDIV, 4) X(VSCALE, 4) X(VDOT, 4) X(VNEG, 3) X(VLEN, 3) \
     X(TEXT, 3) X(IN_TEXT, 2) X(OUT_TEXT, 2) X(AWAIT, 3) X(HEAR, 4) \
     X(GETF, 3) X(SETF, 3) X(HASC, 3) X(ADDC, 2) X(DROPC, 2) \
-    X(NOW, 1) X(RAND, 1) X(THERE, 2) X(EQ_TEXT, 3) X(TEXT_OF, 3) X(JOIN, 2) X(CALC_F32, 4) X(CALC_F64, 4)
+    X(NOW, 1) X(RAND, 1) X(THERE, 2) X(EQ_TEXT, 3) X(TEXT_OF, 3) X(JOIN, 2) X(CALC_F32, 4) X(CALC_F64, 4) X(SAY, 2)
 
 typedef enum fx_graph_op {
 #define FX_GRAPH_OP_ENUM(name, operands) FX_GRAPH_OP_##name,
@@ -348,6 +373,30 @@ FX_GRAPH_API void fx_graph_set_seed(fx_graph_runtime *runtime, uint64_t seed);
 typedef bool (*fx_graph_there_fn)(void *context, uint64_t thing);
 FX_GRAPH_API void fx_graph_set_there(fx_graph_runtime *runtime, fx_graph_there_fn there, void *context);
 
+/* What an instance says (SAY), in the middle of its call, which goes on when
+ * this returns: good until then. */
+typedef struct fx_graph_said {
+    fx_graph_instance *instance;
+    /* The instance's. */
+    void *tag;
+    fx_scripting_module module;
+    /* Which of its image's messages, how many values it has, and where each is:
+     * as a call's arguments, so a function with the same parameters is called
+     * with them as they are. */
+    uint32_t message, values;
+    void *const *args;
+} fx_graph_said;
+
+/* It may read, call the engine and graphs, and destroy instances, but unload
+ * and reload no graph. What it raises ends the call, with an error at the node.
+ * An instance that is destroyed says no more, though its call runs on. */
+typedef void (*fx_graph_said_fn)(void *context, const fx_graph_said *said);
+/* NULL: nobody hears. */
+FX_GRAPH_API void fx_graph_set_said(fx_graph_runtime *runtime, fx_graph_said_fn said, void *context);
+/* Value index of a message's, from 0: its name, and itself, to be read now.
+ * False past the last. */
+FX_GRAPH_API bool fx_graph_said_value(const fx_graph_said *said, uint32_t index, fx_reflect_str *name, fx_reflect_value *out);
+
 /* A graph on an object: its variables at their initial values, and its
  * event handlers subscribed. self is what SELF gives it: an entity's
  * handle, or 0. clock counts its waits: NULL for the runtime's own. The
@@ -388,10 +437,19 @@ FX_GRAPH_API bool fx_graph_instance_at_initial(const fx_graph_instance *instance
 FX_GRAPH_API fx_scripting_status fx_graph_clock_create(fx_graph_runtime *runtime, fx_graph_clock **out);
 FX_GRAPH_API void fx_graph_clock_destroy(fx_graph_clock *clock);
 
-/* Whether an instance with a call that waits may run now. If not, the wait
- * stands still: neither its time passes nor does it go on. It only answers:
- * it makes and destroys nothing. */
-typedef bool (*fx_graph_may_run_fn)(void *context, fx_graph_instance *instance, void *tag);
+/* An instance with a call that waits, and whether it may run now. If not, the
+ * wait stands still: neither its time passes nor does it go on. */
+typedef struct fx_graph_asked {
+    /* The instance's: what the host knows it by. */
+    void *tag;
+    /* To be answered. */
+    bool may_run;
+} fx_graph_asked;
+
+/* Answers for some of them at once, in the order they began waiting, after all
+ * that this tick let go on before them. It only answers: it makes and destroys
+ * nothing. An instance may be asked for more than once. */
+typedef void (*fx_graph_may_run_fn)(void *context, fx_graph_asked *asked, size_t count);
 
 /* Time passes for a clock, NULL for the runtime's own: the calls that
  * waited it out, and those whose event or function came, go on. How many
@@ -406,6 +464,10 @@ FX_GRAPH_API size_t fx_graph_tick(fx_graph_runtime *runtime, fx_graph_clock *clo
 FX_GRAPH_API void fx_graph_begin_frame(fx_graph_runtime *runtime, fx_graph_clock *clock);
 /* How many calls are waiting, by any clock. */
 FX_GRAPH_API size_t fx_graph_waiting(const fx_graph_runtime *runtime);
+
+/* How many the module's last reload ended: its new code cannot go on where the
+ * old one stood. 0 before its first. */
+FX_GRAPH_API size_t fx_graph_cut(const fx_graph_runtime *runtime, fx_scripting_module module);
 
 /* For an engine function that takes time, inside the call a graph makes of
  * it (AWAIT): the number to finish it by, once it is done. It returns then

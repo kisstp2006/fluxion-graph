@@ -129,17 +129,20 @@ struct unit {
     const uint32_t *code;
     const fx_graph_line *lines;
     const fx_graph_socket *sockets;
+    const fx_graph_message *messages;
     /* Per import: a function's invoke, an event's id, a component. */
     callee *calls;
     uint32_t *events;
     component *components;
     entry *entries;
-    const fx_reflect_type **var_types, **socket_types;
+    const fx_reflect_type **var_types, **socket_types, **slot_types;
     /* Where text is: in a call's result, a function's frame from its
      * parameters, the instance from its variables, each variable's in order. */
     uint32_t *texts;
     uint32_t text_count, text_capacity;
     text_span *fn_texts, *var_texts;
+    /* Calls that waited in the code before, ended when this took its place. */
+    size_t cut;
     char *path;
     size_t path_len;
 };
@@ -206,7 +209,8 @@ struct fiber {
 typedef struct waiting {
     /* NULL: a gap. */
     fiber *call;
-    fx_graph_instance *inst;
+    /* Its instance's. */
+    void *tag;
     /* Left to wait. */
     double seconds;
     /* The clock's, when it began. */
@@ -245,6 +249,8 @@ struct fx_graph_runtime {
     uint64_t budget;
     fx_graph_watch_fn watch;
     void *watch_context;
+    fx_graph_said_fn said;
+    void *said_context;
     fx_graph_there_fn there;
     void *there_context;
     /* What its next number by chance comes from. */
@@ -715,6 +721,54 @@ static bool resolve_imports(checker *c) {
     return true;
 }
 
+/* What a parameter is where a caller is given nothing for it, of type t. */
+static bool check_parameter(checker *c, uint32_t slot, const fx_reflect_type *t) {
+    unit *u = c->u;
+    const fx_graph_slot *s = &u->slots[slot];
+    if (s->size != fx_reflect_type_size(t)) return fail(c, "a parameter's size is not its type's");
+    if (u->slot_types[slot] && u->slot_types[slot] != t) return fail(c, "a parameter of two types");
+    u->slot_types[slot] = t;
+    if (s->initial == FX_GRAPH_NONE) return true;
+    const uint32_t first = u->text_count;
+    if (!text_places(c, t, 0)) return false;
+    for (uint32_t i = first; i < u->text_count; i++) {
+        fx_graph_name n;
+        memcpy(&n, u->consts + s->initial + u->texts[i], sizeof n);
+        if (!name_ok(u, n)) return fail(c, "a parameter's initial text is out of bounds");
+    }
+    u->text_count = first;
+    return true;
+}
+
+static bool check_slots(checker *c) {
+    unit *u = c->u;
+    const uint32_t count = u->h->slots.count;
+    if (!(u->slot_types = calloc(count ? count : 1, sizeof *u->slot_types))) return fail(c, "out of memory");
+    for (uint32_t i = 0; i < count; i++) {
+        const fx_graph_slot *s = &u->slots[i];
+        if (!name_ok(u, s->name)) return fail(c, "a parameter's name is out of bounds");
+        if (s->initial != FX_GRAPH_NONE && (uint64_t)s->initial + s->size > u->h->constants.count)
+            return fail(c, "a parameter's initial value is out of bounds");
+    }
+    return true;
+}
+
+static bool check_messages(checker *c) {
+    unit *u = c->u;
+    for (uint32_t i = 0; i < u->h->messages.count; i++) {
+        const fx_graph_message *m = &u->messages[i];
+        if (!name_ok(u, m->name) || !name_ok(u, m->signature)) return fail(c, "a message's name is out of bounds");
+        if ((uint64_t)m->params + m->param_count > u->h->slots.count) return fail(c, "a message's parameters are out of bounds");
+        const fx_reflect_type *params[MAX_ARGS], *result;
+        uint32_t count;
+        if (!signature_types(c, text(u, m->signature), m->signature.len, params, &count, &result)) return false;
+        if (count != m->param_count || result) return fail(c, "a message's signature does not match its parameters");
+        for (uint32_t k = 0; k < count; k++)
+            if (!check_parameter(c, m->params + k, params[k])) return false;
+    }
+    return true;
+}
+
 static bool check_functions(checker *c) {
     unit *u = c->u;
     const fx_graph_header *h = u->h;
@@ -734,8 +788,9 @@ static bool check_functions(checker *c) {
         if (count != fn->param_count) return fail(c, "a function's signature does not match its parameters");
         for (uint32_t k = 0; k < count; k++) {
             const fx_graph_slot *s = &u->slots[fn->params + k];
-            if (s->size != fx_reflect_type_size(params[k]) || s->offset > fn->frame_size || s->size > fn->frame_size - s->offset)
-                return fail(c, "a parameter's slot does not fit its type or its frame");
+            if (!check_parameter(c, fn->params + k, params[k])) return false;
+            if (s->offset > fn->frame_size || s->size > fn->frame_size - s->offset)
+                return fail(c, "a parameter's slot does not fit its frame");
         }
         u->fn_texts[i].first = u->text_count;
         for (uint32_t k = 0; k < count; k++)
@@ -837,6 +892,7 @@ static void free_unit(unit *u) {
     free(u->entries);
     free(u->var_types);
     free(u->socket_types);
+    free(u->slot_types);
     free(u->texts);
     free(u->fn_texts);
     free(u->var_texts);
@@ -878,7 +934,7 @@ static bool rt_load(void *context, fx_scripting_host *host, fx_scripting_module 
               section_ok(h, h->functions, sizeof(fx_graph_function), 4) && section_ok(h, h->slots, sizeof(fx_graph_slot), 4) &&
               section_ok(h, h->variables, sizeof(fx_graph_variable), 4) && section_ok(h, h->constants, 1, 16) &&
               section_ok(h, h->code, 4, 4) && section_ok(h, h->lines, sizeof(fx_graph_line), 4) &&
-              section_ok(h, h->sockets, sizeof(fx_graph_socket), 4);
+              section_ok(h, h->sockets, sizeof(fx_graph_socket), 4) && section_ok(h, h->messages, sizeof(fx_graph_message), 4);
     if (!ok) fail(&c, "a section out of bounds");
     if (ok) {
         u->strings = (const char *)u->bytes + h->strings.offset;
@@ -890,7 +946,8 @@ static bool rt_load(void *context, fx_scripting_host *host, fx_scripting_module 
         u->code = (const uint32_t *)(u->bytes + h->code.offset);
         u->lines = (const fx_graph_line *)(u->bytes + h->lines.offset);
         u->sockets = (const fx_graph_socket *)(u->bytes + h->sockets.offset);
-        ok = resolve_imports(&c) && check_functions(&c) && check_variables(&c) && check_sockets(&c) && check_code(&c);
+        u->messages = (const fx_graph_message *)(u->bytes + h->messages.offset);
+        ok = resolve_imports(&c) && check_slots(&c) && check_functions(&c) && check_messages(&c) && check_variables(&c) && check_sockets(&c) && check_code(&c);
     }
     if (ok && !(u->entries = malloc(sizeof *u->entries * (h->functions.count ? h->functions.count : 1)))) ok = fail(&c, "out of memory");
     free(c.import_types);
@@ -1054,7 +1111,7 @@ static void rt_migrate(void *context, void *old_unit, void *new_unit) {
         inst->memory = m;
         inst->u = u;
     }
-    size_t ended = before - rt->waiting;
+    const size_t ended = u->cut = before - rt->waiting;
     if (ended) {
         char words[64];
         snprintf(words, sizeof words, "a reload ended %zu waiting call%s", ended, ended == 1 ? "" : "s");
@@ -1177,6 +1234,11 @@ void fx_graph_set_budget(fx_graph_runtime *rt, uint32_t budget) { rt->budget = b
 
 void fx_graph_set_seed(fx_graph_runtime *rt, uint64_t seed) { rt->chance = seed; }
 
+void fx_graph_set_said(fx_graph_runtime *rt, fx_graph_said_fn said, void *context) {
+    rt->said = said;
+    rt->said_context = context;
+}
+
 void fx_graph_set_there(fx_graph_runtime *rt, fx_graph_there_fn there, void *context) {
     rt->there = there;
     rt->there_context = context;
@@ -1231,7 +1293,10 @@ void fx_graph_instance_destroy(fx_graph_instance *inst) {
 
 fx_scripting_module fx_graph_instance_module(const fx_graph_instance *inst) { return inst->module; }
 void *fx_graph_instance_memory(const fx_graph_instance *inst) { return inst->memory; }
-void fx_graph_instance_set_tag(fx_graph_instance *inst, void *tag) { inst->tag = tag; }
+void fx_graph_instance_set_tag(fx_graph_instance *inst, void *tag) {
+    inst->tag = tag;
+    for (fiber *w = inst->waits; w; w = w->next) inst->clock->line[w->place].tag = tag;
+}
 void fx_graph_instance_set_watched(fx_graph_instance *inst, bool watched) { inst->watched = watched; }
 
 /* A variable of the instance's by name; FX_GRAPH_NONE if there is none. */
@@ -1303,4 +1368,9 @@ const fx_graph_header *fx_graph_module_image(const fx_graph_runtime *rt, fx_scri
 bool fx_graph_module_hears(const fx_graph_runtime *rt, fx_scripting_module module, uint32_t import) {
     const unit *u = unit_of(rt, module);
     return u && import < u->h->imports.count && u->calls[import].heard;
+}
+
+size_t fx_graph_cut(const fx_graph_runtime *rt, fx_scripting_module module) {
+    const unit *u = unit_of(rt, module);
+    return u ? u->cut : 0;
 }

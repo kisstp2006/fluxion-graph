@@ -58,7 +58,7 @@ static void *mover(bool v2, size_t *len) {
 
     /* update(dt): total += speed * dt; count += 1 */
     int32_t one = 1;
-    gasm_function(a, "update", "float:", 48, &one, 4, (fx_graph_slot[]){{16, 4}}, 1, 0);
+    gasm_function(a, "update", "float:", 48, &one, 4, (gasm_slot[]){{16, 4}}, 1, 0);
     gasm_line(a, 1);
     E(a, OP(IN), 20, speed, 4);
     E(a, OP(MUL_F32), 24, 20, 16);
@@ -74,7 +74,7 @@ static void *mover(bool v2, size_t *len) {
 
     /* sum(n): 0 + 1 + ... + n-1, a loop */
     int32_t zero_one[2] = {0, 1};
-    gasm_function(a, "sum", "int32_t:int32_t", 32, zero_one, 8, (fx_graph_slot[]){{16, 4}}, 1, 4);
+    gasm_function(a, "sum", "int32_t:int32_t", 32, zero_one, 8, (gasm_slot[]){{16, 4}}, 1, 4);
     E(a, OP(MOV4), 20, 0);
     E(a, OP(MOV4), 24, 0);
     uint32_t loop = gasm_here(a);
@@ -89,14 +89,14 @@ static void *mover(bool v2, size_t *len) {
     gasm_end(a);
 
     /* twice(n): sum(n) * 2, through a call of its own */
-    gasm_function(a, "twice", "int32_t:int32_t", 32, NULL, 0, (fx_graph_slot[]){{16, 4}}, 1, 4);
+    gasm_function(a, "twice", "int32_t:int32_t", 32, NULL, 0, (gasm_slot[]){{16, 4}}, 1, 4);
     E(a, OP(CALLG), 1, 20, 1, 16);
     E(a, OP(ADD_I32), 20, 20, 20);
     E(a, OP(RET), 20);
     gasm_end(a);
 
     /* on_hit(amount): total += amount */
-    uint32_t on_hit = gasm_function(a, "on_hit", "float:", 32, NULL, 0, (fx_graph_slot[]){{16, 4}}, 1, 0);
+    uint32_t on_hit = gasm_function(a, "on_hit", "float:", 32, NULL, 0, (gasm_slot[]){{16, 4}}, 1, 0);
     a->fns[on_hit].flags = FX_GRAPH_FUNCTION_HANDLER;
     a->fns[on_hit].event = hit;
     E(a, OP(IN), 20, total, 4);
@@ -127,7 +127,7 @@ static void *mover(bool v2, size_t *len) {
     gasm_end(a);
 
     /* add_api(a, b): the engine's math.add */
-    gasm_function(a, "add_api", "float,float:float", 32, NULL, 0, (fx_graph_slot[]){{16, 4}, {20, 4}}, 2, 4);
+    gasm_function(a, "add_api", "float,float:float", 32, NULL, 0, (gasm_slot[]){{16, 4}, {20, 4}}, 2, 4);
     E(a, OP(CALL), math_add, 24, 2, 16, 20);
     E(a, OP(RET), 24);
     gasm_end(a);
@@ -383,7 +383,7 @@ static void *texts(bool v2, size_t *len) {
     gasm_end(a);
 
     /* rename(name): tag.name = name */
-    gasm_function(a, "rename", "text:", 48, NULL, 0, (fx_graph_slot[]){{0, 16}}, 1, 0);
+    gasm_function(a, "rename", "text:", 48, NULL, 0, (gasm_slot[]){{0, 16}}, 1, 0);
     E(a, OP(IN_TEXT), 16, tag);
     E(a, OP(MOVN), 24, 0, 16);
     E(a, OP(OUT_TEXT), tag, 16);
@@ -392,7 +392,7 @@ static void *texts(bool v2, size_t *len) {
 
     /* later(name): wait 0.5; greeting = name */
     float half = 0.5f;
-    gasm_function(a, "later", "text:", 32, &half, 4, (fx_graph_slot[]){{16, 16}}, 1, 0);
+    gasm_function(a, "later", "text:", 32, &half, 4, (gasm_slot[]){{16, 16}}, 1, 0);
     E(a, OP(WAIT), 0);
     E(a, OP(OUT_TEXT), greeting, 16);
     E(a, OP(RET), NONE);

@@ -212,6 +212,26 @@ breakpoint needs; it loads and reloads no graph meanwhile. What it throws ends
 the call, as an error at the node. In C it is `fx_graph_set_watch`,
 `fx_graph_instance_set_watched` and `fx_graph_mark_value`.
 
+## Said
+
+A graph has messages of its own, which its image lists with their values' names
+and types. What it says is told to the host at once, in the middle of the call:
+
+```csharp
+vm.Said += said =>
+{
+    // The message by its place among the image's (ImageMessage), its values by name.
+    Console.WriteLine($"{said.Instance?.Owner}: {said.Message}");
+    for (int i = 0; i < said.Count; i++) Console.WriteLine($"{Encoding.UTF8.GetString(said.Name(i))}: {said.Value(i).ToJson()}");
+    onDoor.Call(open, said.Args, null);                     // passed on to a function with the same parameters
+};
+```
+
+A function whose author offers it for such a connection has
+`ImageFormat.FunctionConnectable` among its flags. Every parameter in the image has
+its name and may have an initial value, for a host that calls it with less than it
+takes. In C it is `fx_graph_set_said` and `fx_graph_said_value`.
+
 ## How it holds together
 
 - **The image is checked once.** It names what it calls - engine
@@ -243,7 +263,7 @@ the call, as an error at the node. In C it is `fx_graph_set_watch`,
   frames off the stack into a fiber, which `tick` puts back, in the order
   the calls began waiting. It belongs to its instance and to the instance's
   clock: it goes when the instance, its code or the clock goes, and a reload
-  says how many it ended.
+  says how many it ended (`GraphRuntime.Cut`).
 - **There are five ways to wait**: for seconds (`flow.wait`), for the next
   frame (`flow.next_frame`), until something is so (`flow.wait_until`, asked in
   each frame from the next one on), for an event with a limit or none
@@ -310,10 +330,12 @@ in its `Outcome`.
 
 A tick goes over every call that waits: ten thousand of them, none due, took
 0.03 to 0.05 ms, timed while other programs kept the computer busy. When a C#
-host is asked for each whether it may run it took 0.15 ms at best and 0.8 to
-0.9 ms in the middle, the price of reaching ten thousand objects. The wait and
-its resume in the table were timed before a wait belonged to its instance and
-a clock; in turns, that made it 1.3 to 1.6 times as long.
+host is asked for each whether it may run it took 0.10 to 0.12 ms at best and
+0.18 to 0.23 ms in the middle: it is asked for up to 64 of them at once, as long
+as none goes on, so that reaching ten thousand objects is not waited for one
+after another. The wait and its resume in the table were timed before a wait
+belonged to its instance and a clock; in turns, that made it 1.3 to 1.6 times as
+long.
 
 Timed while other programs kept the computer busy, when an engine function
 called in a loop took 19 to 23 ns, turn and all: a component's field read took 22
@@ -349,7 +371,7 @@ editor are plain C#. Their dependencies are fetched by the build.
 
 | Folder | What is in it |
 | --- | --- |
-| `UnitTests/CoreTest/Graph/` | The C and C3 tests, on images laid out by hand; all that waits, by itself and at random beside a list of what must go on when; components and their fields; marks; text, sines and chance; and twenty thousand images broken at random. |
+| `UnitTests/CoreTest/Graph/` | The C and C3 tests, on images laid out by hand; all that waits, by itself and at random beside a list of what must go on when; components and their fields; marks; messages; text, sines and chance; and twenty thousand images broken at random. |
 | `UnitTests/ToolsTest/GraphCompiler/` | An API given from C#, a graph built, written and read back, compiled, loaded and run: hooks, a loop, a handler, a wait, a method on its object, vectors, an error at its node, marks, a reload. Components' fields, and what is told of a watched graph, in its order. Each kind of node run, by a table of what it comes to; a plugin's rows and writers, and broken ones. Rings, thousands of nodes in a row, broken files, numbers of every size against C#, every problem at once, and three thousand graphs put together at random, those that compile loaded and run, what they wait for coming or not, and doing the same with marks as without. |
 | `UnitTests/EditorTest/GraphEditor/` | The editor without a window: frames read back as commands, and the pointer and keys acting on a graph. |
 | `Tools/Bench/` | The benchmark. |

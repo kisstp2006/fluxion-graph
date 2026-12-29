@@ -35,6 +35,22 @@ static unsafe partial class Native
         public byte* calls;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct NativeSaid
+    {
+        public void* instance, tag;
+        public ulong module;
+        public uint message, values;
+        public void** args;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct NativeAsked
+    {
+        public void* tag;
+        public byte may_run;
+    }
+
     internal static void Check(int status, string what)
     {
         if (status != 0) throw new ScriptingException((ScriptingStatus)status, $"{what}: {(ScriptingStatus)status}");
@@ -49,12 +65,15 @@ static unsafe partial class Native
     [LibraryImport(Lib)] internal static partial void fx_graph_set_watch(void* runtime, delegate* unmanaged[Cdecl]<void*, NativeMark*, void> watch, void* context);
     [LibraryImport(Lib)] internal static partial byte fx_graph_mark_value(NativeMark* mark, uint index, ReflectStr* pin, Value* value);
     [LibraryImport(Lib)] internal static partial byte fx_graph_mark_place(NativeMark* mark, uint up, GraphPlace* place);
+    [LibraryImport(Lib)] internal static partial void fx_graph_set_said(void* runtime, delegate* unmanaged[Cdecl]<void*, NativeSaid*, void> said, void* context);
+    [LibraryImport(Lib)] internal static partial byte fx_graph_said_value(NativeSaid* said, uint index, ReflectStr* name, Value* value);
+    [LibraryImport(Lib)] internal static partial nuint fx_graph_cut(void* runtime, ulong module);
     [LibraryImport(Lib)] internal static partial void fx_graph_instance_set_watched(void* instance, byte watched);
     [LibraryImport(Lib)] internal static partial void fx_graph_set_budget(void* runtime, uint budget);
     [LibraryImport(Lib)] internal static partial void fx_graph_set_seed(void* runtime, ulong seed);
     [LibraryImport(Lib)] internal static partial void fx_graph_set_there(void* runtime, delegate* unmanaged[Cdecl]<void*, ulong, byte> there, void* context);
     [LibraryImport(Lib)] internal static partial nuint fx_graph_tick(void* runtime, void* clock, double seconds,
-        delegate* unmanaged[Cdecl]<void*, void*, void*, byte> may_run, void* context);
+        delegate* unmanaged[Cdecl]<void*, NativeAsked*, nuint, void> may_run, void* context);
     [LibraryImport(Lib)] internal static partial void fx_graph_begin_frame(void* runtime, void* clock);
     [LibraryImport(Lib)] internal static partial int fx_graph_clock_create(void* runtime, void** clock);
     [LibraryImport(Lib)] internal static partial void fx_graph_clock_destroy(void* clock);
@@ -107,6 +126,23 @@ public sealed unsafe class GraphRuntime : IDisposable
         }
     }
     GraphWatch? marked;
+    /// <summary>Told of every message a graph says, in the middle of its call, which goes on when this returns. It may read,
+    /// call graphs and the engine, and dispose instances; it loads, reloads and unloads no graph. What it throws ends the
+    /// call, as an error at the node.</summary>
+    public event GraphHear? Said
+    {
+        add
+        {
+            said += value;
+            Native.fx_graph_set_said(handle, &OnSaid, (void*)GCHandle.ToIntPtr(self));
+        }
+        remove
+        {
+            said -= value;
+            if (said == null) Native.fx_graph_set_said(handle, null, null);
+        }
+    }
+    GraphHear? said;
 
     public static uint AbiVersion => Native.fx_graph_abi_version();
 
@@ -162,6 +198,8 @@ public sealed unsafe class GraphRuntime : IDisposable
     public int Tick(double seconds) => Clock.Tick(seconds);
     /// <summary>How many calls are waiting, by any clock.</summary>
     public int Waiting => (int)Native.fx_graph_waiting(handle);
+    /// <summary>How many calls that waited the module's last reload ended: its new code cannot go on where the old one stood.</summary>
+    public int Cut(ulong module) => (int)Native.fx_graph_cut(handle, module);
 
     /// <summary>A clock for the instances of one world: they wait by its time alone.</summary>
     public GraphClock CreateClock()
@@ -241,8 +279,19 @@ public sealed unsafe class GraphRuntime : IDisposable
         try
         {
             // Whose it is, before one of those told disposes it.
-            var on = mark->tag == null ? null : GCHandle.FromIntPtr((nint)mark->tag).Target as GraphInstance;
+            var on = GraphInstance.Of(mark->tag);
             (GCHandle.FromIntPtr((nint)context).Target as GraphRuntime)?.marked?.Invoke(new GraphMark(mark, on));
+        }
+        catch (Exception e) { FluxionScripting.Raise((int)GraphError.Failed, e.Message); }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void OnSaid(void* context, Native.NativeSaid* message)
+    {
+        try
+        {
+            var by = GraphInstance.Of(message->tag);
+            (GCHandle.FromIntPtr((nint)context).Target as GraphRuntime)?.said?.Invoke(new GraphSaid(message, by));
         }
         catch (Exception e) { FluxionScripting.Raise((int)GraphError.Failed, e.Message); }
     }
@@ -308,6 +357,45 @@ public readonly unsafe ref struct GraphMark
     }
 }
 
+/// <summary>Told of a message while the call that says it stands still.</summary>
+public delegate void GraphHear(GraphSaid said);
+
+/// <summary>What a graph says to who listens. Good while it is told.</summary>
+public readonly unsafe ref struct GraphSaid
+{
+    readonly Native.NativeSaid* said;
+
+    internal GraphSaid(Native.NativeSaid* said, GraphInstance? instance)
+    {
+        this.said = said;
+        Instance = instance;
+    }
+
+    /// <summary>Who says it. Null for one whose <see cref="GraphInstance"/> nothing holds any more.</summary>
+    public GraphInstance? Instance { get; }
+    public ulong Module => said->module;
+    /// <summary>The message, by its place among the image's.</summary>
+    public uint Message => said->message;
+    /// <summary>Where each value is, as a call's arguments: <see cref="GraphInstance.Call"/> of a function with the same
+    /// parameters takes them as they are.</summary>
+    public void** Args => said->args;
+
+    /// <summary>How many values it has.</summary>
+    public int Count => (int)said->values;
+    /// <summary>Value <paramref name="index"/>, to be read now.</summary>
+    public Value Value(int index) => At(index).Value;
+    /// <summary>What the graph's author calls value <paramref name="index"/>.</summary>
+    public ReadOnlySpan<byte> Name(int index) => At(index).Name.Utf8;
+
+    (ReflectStr Name, Value Value) At(int index)
+    {
+        ReflectStr name;
+        Value value;
+        if (Native.fx_graph_said_value(said, (uint)index, &name, &value) == 0) throw new ArgumentOutOfRangeException(nameof(index));
+        return (name, value);
+    }
+}
+
 /// <summary>The time a world's graphs wait by. Disposed, the calls that wait by it end.</summary>
 public sealed unsafe class GraphClock : IDisposable
 {
@@ -329,7 +417,7 @@ public sealed unsafe class GraphClock : IDisposable
 
     /// <summary>Time passes: the calls that waited it out, and those whose event or function came, go on in the order
     /// they began waiting. How many did. While an instance may not run its waits stand still, their time too;
-    /// <paramref name="mayRun"/> only answers, and what it throws is thrown once the tick is over.</summary>
+    /// <paramref name="mayRun"/> only answers, for some of them ahead, and what it throws is thrown once the tick is over.</summary>
     public int Tick(double seconds, Func<GraphInstance, bool>? mayRun = null)
     {
         if (mayRun == null) return (int)Native.fx_graph_tick(runtime.Handle, handle, seconds, null, null);
@@ -364,19 +452,17 @@ public sealed unsafe class GraphClock : IDisposable
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
-    static byte MayRun(void* context, void* instance, void* tag)
+    static void MayRun(void* context, Native.NativeAsked* asked, nuint count)
     {
         var clock = (GraphClock)GCHandle.FromIntPtr((nint)context).Target!;
-        if (clock.failure != null) return 0;
+        if (clock.failure != null) return;
         try
         {
-            return GCHandle.FromIntPtr((nint)tag).Target is not GraphInstance on || clock.mayRun!(on) ? (byte)1 : (byte)0;
+            var mayRun = clock.mayRun!;
+            for (nuint i = 0; i < count; i++)
+                asked[i].may_run = GraphInstance.Of(asked[i].tag) is not { } on || mayRun(on) ? (byte)1 : (byte)0;
         }
-        catch (Exception e)
-        {
-            clock.failure = e;
-            return 0;
-        }
+        catch (Exception e) { clock.failure = e; }
     }
 }
 
@@ -405,6 +491,9 @@ public sealed unsafe class GraphInstance : IDisposable
         self = GCHandle.Alloc(this, GCHandleType.Weak);
         Native.fx_graph_instance_set_tag(handle, (void*)GCHandle.ToIntPtr(self));
     }
+
+    /// <summary>Whose tag it is; null if nothing holds that one any more.</summary>
+    internal static GraphInstance? Of(void* tag) => tag == null ? null : GCHandle.FromIntPtr((nint)tag).Target as GraphInstance;
 
     public ulong Module { get; }
     /// <summary>What the host has it for: a script, an entity. Its to set and read.</summary>

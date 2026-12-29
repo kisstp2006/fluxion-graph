@@ -53,7 +53,7 @@ static bool says(const char *type, const void *value, uint32_t size, uint32_t di
     memset(&g, 0, sizeof g);
     char signature[64];
     snprintf(signature, sizeof signature, "%s:text", type);
-    const fx_graph_slot param = {32, size};
+    const gasm_slot param = {32, size};
     gasm_function(&g, "f", signature, 96, NULL, 0, &param, 1, sizeof(fx_reflect_str));
     gasm_socket(&g, "", type, 32);
     E(&g, OP(TEXT_OF), 0, 0, digits);
@@ -104,7 +104,7 @@ static void test_text_of(void) {
 static void test_join(void) {
     static gasm g;
     memset(&g, 0, sizeof g);
-    const fx_graph_slot param = {16, sizeof(fx_reflect_str)};
+    const gasm_slot param = {16, sizeof(fx_reflect_str)};
     gasm_function(&g, "f", "text:text", 64, NULL, 0, &param, 1, sizeof(fx_reflect_str));
     fx_graph_name dash = gasm_name(&g, "-");
     E(&g, OP(TEXT), 32, dash.offset, dash.len);
@@ -125,7 +125,7 @@ static void test_join(void) {
 static void test_equal(void) {
     static gasm g;
     memset(&g, 0, sizeof g);
-    const fx_graph_slot param = {16, sizeof(fx_reflect_str)};
+    const gasm_slot param = {16, sizeof(fx_reflect_str)};
     gasm_function(&g, "f", "text:bool", 64, NULL, 0, &param, 1, 1);
     fx_graph_name word = gasm_name(&g, "door");
     E(&g, OP(TEXT), 32, word.offset, word.len);
@@ -146,7 +146,7 @@ static void test_equal(void) {
 static double calculated(uint32_t which, double a, double b, bool is_double) {
     static gasm g;
     memset(&g, 0, sizeof g);
-    const fx_graph_slot param = {16, 8};
+    const gasm_slot param = {16, 8};
     const float single = (float)b;
     double constants[1] = {b};
     if (!is_double) memcpy(constants, &single, 4);
@@ -194,7 +194,7 @@ static bool is_there(void *context, uint64_t thing) {
 static void test_the_rest(void) {
     static gasm g;
     memset(&g, 0, sizeof g);
-    const fx_graph_slot param = {16, 8};
+    const gasm_slot param = {16, 8};
     gasm_function(&g, "f", "uint64_t:double", 48, NULL, 0, &param, 1, 8);
     E(&g, OP(RAND), 24);
     E(&g, OP(RET), 24);

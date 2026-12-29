@@ -146,12 +146,13 @@ CALC(calculate_f64, double, )
 #undef CALC
 
 /* One of these at ip: how long it is, or 0 if it raised. */
-static FX_NOINLINE uint32_t work_out(vm_stack *st, unit *u, const fx_graph_instance *inst, uint8_t *base, uint32_t fo, const uint32_t *ip) {
+static FX_NOINLINE uint32_t work_out(vm_stack *st, unit *u, fx_graph_instance *inst, uint8_t *base, uint32_t fo, const uint32_t *ip) {
     uint8_t *f = base + fo + sizeof(frame_head), *to = f + ip[1];
     fx_graph_runtime *rt = u->rt;
-    const uint32_t length = 1 + fx_graph_op_operands(ip[0]) + (ip[0] == FX_GRAPH_OP_JOIN ? ip[2] : 0);
+    const uint32_t length = 1 + fx_graph_op_operands(ip[0]) + (ip[0] == FX_GRAPH_OP_JOIN || ip[0] == FX_GRAPH_OP_SAY ? ip[2] : 0);
     const uint32_t function = ((const frame_head *)(base + fo))->function, pc = (uint32_t)(ip - (u->code + u->fns[function].code));
     switch (ip[0]) {
+    case FX_GRAPH_OP_SAY: return tell_said(u, inst, base, fo, ip) ? length : 0;
     case FX_GRAPH_OP_NOW: st_f64(to, inst->clock ? inst->clock->seconds : 0); return length;
     case FX_GRAPH_OP_RAND: st_f64(to, (double)(chance(rt) >> 11) * 0x1p-53); return length;
     case FX_GRAPH_OP_THERE: {

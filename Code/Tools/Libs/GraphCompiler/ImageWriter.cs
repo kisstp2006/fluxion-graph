@@ -31,7 +31,7 @@ public sealed class ImageWriter
     public bool HasMarks;
     public uint InstanceSize, InstanceAlign = 1;
 
-    const int HeaderSize = 96, SocketSize = 20;
+    const int HeaderSize = 104, SlotSize = 20, SocketSize = 20;
 
     readonly MemoryStream texts = new();
     readonly Dictionary<string, (uint, uint)> textAt = [];
@@ -80,7 +80,7 @@ public sealed class ImageWriter
         static uint Up(long x, int a) => (uint)((x + a - 1) & -a);
         uint sStrings = HeaderSize, sImports = Up(sStrings + strings.Length, 4), sFunctions = sImports + (uint)Imports.Count * 20,
              sSlots = sFunctions + (uint)Functions.Count * 56, slotCount = (uint)Functions.Sum(f => f.Params.Length),
-             sVariables = sSlots + slotCount * 8, sConstants = Up(sVariables + Variables.Count * 32, 16),
+             sVariables = sSlots + slotCount * SlotSize, sConstants = Up(sVariables + Variables.Count * 32, 16),
              sCode = sConstants + (uint)consts.Length, codeCount = (uint)Functions.Sum(f => f.Code.Length),
              sLines = sCode + codeCount * 4, sSockets = sLines + (uint)Lines.Count * 12, size = sSockets + (uint)Sockets.Count * SocketSize;
 
@@ -92,7 +92,8 @@ public sealed class ImageWriter
 
         Words(ImageFormat.Magic, ImageFormat.Version, size, HasMarks ? ImageFormat.HasMarks : 0, InstanceSize, InstanceAlign,
               sStrings, (uint)strings.Length, sImports, (uint)Imports.Count, sFunctions, (uint)Functions.Count, sSlots, slotCount,
-              sVariables, (uint)Variables.Count, sConstants, (uint)consts.Length, sCode, codeCount, sLines, (uint)Lines.Count, sSockets, (uint)Sockets.Count);
+              sVariables, (uint)Variables.Count, sConstants, (uint)consts.Length, sCode, codeCount, sLines, (uint)Lines.Count, sSockets, (uint)Sockets.Count,
+              size, 0);
         strings.WriteTo(o);
         Pad(sImports);
         foreach (var i in Imports)
@@ -112,7 +113,7 @@ public sealed class ImageWriter
             slot += (uint)f.Params.Length;
         }
         foreach (var f in Functions)
-            foreach (var p in f.Params) Words(p.Offset, p.Size);
+            foreach (var p in f.Params) Words(p.Offset, p.Size, 0, 0, ImageFormat.None);
         for (int k = 0; k < Variables.Count; k++)
         {
             var v = Variables[k];
