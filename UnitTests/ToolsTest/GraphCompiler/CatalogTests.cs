@@ -279,6 +279,24 @@ sealed unsafe partial class SoundTests
             Check(string.Join(" ", world.Kept) == wanted && World.Taken == 0, $"{way}: {string.Join(" ", world.Kept)}, {World.Taken} copies left");
         }
 
+        // A variable's list is its own: set, it holds what the other does, and is the same list still.
+        World.Lists.Clear();
+        World.Lists.AddRange([[1], [2, 3]]);
+        world.Kept.Clear();
+        g = Graph(("all", "floats"), ("others", "floats"));
+        f = Hook(g, out last);
+        var set = Next(f, ref last, "var.set", "all");
+        f.Link(Node(f, "var.get", "others"), "value", set, "value");
+        each = Next(f, ref last, "list.add").Set("item", 4);
+        f.Link(set, "value", each, "list");
+        using (var on = world.Run(g, on =>
+               {
+                   WithList(on);
+                   ulong second = 2;
+                   on.Set("others", &second);
+               }))
+            Check(World.Get<ulong>(on, "all") == 1 && World.Lists is [[2, 3, 4], [2, 3]], $"a list set: {World.Get<ulong>(on, "all")}, {string.Join(" | ", World.Lists.Select(list => string.Join(" ", list)))}");
+
         g = Graph();
         f = Hook(g, out last);
         Next(f, ref last, "flow.for_each");

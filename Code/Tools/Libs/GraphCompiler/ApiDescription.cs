@@ -122,13 +122,14 @@ public sealed record ScriptField(string Class, string Name, string Type, string 
 
 /// <summary>A list the engine holds, by the type of its handle, and the type of what is in it. Its functions are called after
 /// it: list.count(list), list.at(list, index), list.add(list, item), list.remove(list, item), list.has(list, item), and
-/// list.taken(list), a copy that nobody changes, with list.done(copy) once a loop over it is over.</summary>
+/// list.taken(list), a copy that nobody changes, with list.done(copy) once a loop over it is over; where there is
+/// list.fill(list, from), a variable's list stays its own and takes what the other holds when it is set.</summary>
 public sealed record ListInfo(string Type, string Item)
 {
     /// <summary>What it is called in words, as "list of things".</summary>
     public string Title { get; init; } = "";
-    internal const string Count = "count", At = "at", Add = "add", Remove = "remove", Has = "has", Taken = "taken", Done = "done";
-    internal static readonly string[] All = [Count, At, Add, Remove, Has, Taken, Done];
+    internal const string Count = "count", At = "at", Add = "add", Remove = "remove", Has = "has", Taken = "taken", Done = "done", Fill = "fill";
+    internal static readonly string[] All = [Count, At, Add, Remove, Has, Taken, Done, Fill];
     internal string Function(string what) => Type + "." + what;
 }
 
