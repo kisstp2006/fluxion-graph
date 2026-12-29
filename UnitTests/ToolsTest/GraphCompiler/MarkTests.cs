@@ -144,7 +144,7 @@ sealed unsafe partial class SoundTests
         var f = Hook(g, out _);
         var catalog = new Catalog(world.Api, g);
         var entries = catalog.Entries(f).Where(e => e.Category == "Lamp").ToList();
-        Check(string.Join(", ", entries.Select(e => e.Title)) == "Lamp energy, Set Lamp energy, Lamp at, Set Lamp at, Lamp name, Lamp colour, Set Lamp colour, " +
+        Check(string.Join(", ", entries.Select(e => e.Title)) == "Energy, Set energy, At, Set at, Name, Colour, Set colour, " +
               "Has Lamp, Add Lamp, Take off Lamp", string.Join(", ", entries.Select(e => e.Title)));
         foreach (var e in entries)
         {

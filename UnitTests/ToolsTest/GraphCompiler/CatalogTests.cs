@@ -40,7 +40,7 @@ sealed unsafe partial class SoundTests
         Check(Shown(look.Inputs) == "name:name, score:score" && look.Inputs.All(s => s.CanBeSet), Shown(look.Inputs));
 
         look = catalog.Look(f, Node(f, "component.set", "Lamp.At"));
-        Check(look is { Title: "Set Lamp at", Group: "Lamp", Family: "call", Origin: NodeOrigin.Engine } && look.Inputs[1] is { Name: "of", IsSelf: true, CanBeSet: false } &&
+        Check(look is { Title: "Set at", Group: "Lamp", Family: "call", Origin: NodeOrigin.Engine } && look.Inputs[1] is { Name: "of", IsSelf: true, CanBeSet: false } &&
               look.Inputs[2] is { Title: "To", Type: "Point", CanBeSet: true } && Shown(look.Outputs) == "then:Done, value:At", look + Shown(look.Outputs));
         look = catalog.Look(f, Node(f, "script.get", "Night.power"));
         Check(look is { Title: "Night.power", Group: Catalog.YourScripts, Origin: NodeOrigin.Script, Doc: "How loud." } && Shown(look.Outputs) == "value:Power", look.ToString());
@@ -331,7 +331,7 @@ sealed unsafe partial class SoundTests
         var catalog = new Catalog(api, g);
         Check(catalog.Look(f, Node(f, "call", "Pictures.Load")).Outputs.Single(s => s.Name == "value").Kind == "Picture", "what a function gives a handle of");
         var entries = catalog.Entries(f).ToList();
-        Check(entries.Where(e => e.Kind == "component.get").Select(e => e.Title).SequenceEqual(["Paint coats"]), "none for what is the engine's own");
+        Check(entries.Where(e => e.Kind == "component.get").Select(e => e.Title).SequenceEqual(["Coats"]), "none for what is the engine's own");
         string scripts = string.Join(", ", entries.Where(e => e.Origin == NodeOrigin.Script).Select(e => $"{e.Title} ({e.Category}, {e.Icon})"));
         Check(scripts == "Door.Open (Doors, doorOpen), How strong (Doors, doorOpen), Door.Mood (Doors, heart)", scripts);
         var ends = catalog.Entries(f, new(Node(f, "self").Id, "value"), true).Select(e => e.Title).ToList();
