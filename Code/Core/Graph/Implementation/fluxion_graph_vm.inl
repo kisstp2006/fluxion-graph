@@ -51,7 +51,9 @@ static fx_graph_outcome execute(vm_stack *st, unit *u, fx_graph_instance *inst, 
     uint64_t left = rt->budget ? rt->budget : UINT64_MAX;
 /* Before anything that may run a graph again on this thread: where the
  * stack is free from. */
-#define CALLING_OUT() (st->top = (size_t)(base - st->base) + fo + sizeof(frame_head) + fn->frame_size)
+#define STACK_FREE_FROM_HERE() (st->top = (size_t)(base - st->base) + fo + sizeof(frame_head) + fn->frame_size)
+/* And before anything that may move components. */
+#define CALLING_OUT() (st->thing = 0, STACK_FREE_FROM_HERE())
 
 #if THREADED
     static const void *const labels[] = {
@@ -303,7 +305,7 @@ dispatch:
         NEXT();
     }
     CASE(GETF) CASE(SETF) {
-        CALLING_OUT();
+        STACK_FREE_FROM_HERE();
         if (FX_UNLIKELY(!reach_field(st, u, inst, base, fo, ip))) goto raised;
         ip += 4;
         NEXT();
@@ -317,7 +319,7 @@ dispatch:
 
     /* One body for all of them: with one for each, calls took a third longer. */
     CASE(NOW) CASE(RAND) CASE(THERE) CASE(EQ_TEXT) CASE(TEXT_OF) CASE(JOIN) CASE(CALC_F32) CASE(CALC_F64) CASE(SAY) {
-        CALLING_OUT();
+        STACK_FREE_FROM_HERE();
         const uint32_t length = work_out(st, u, inst, base, fo, ip);
         if (FX_UNLIKELY(!length)) goto raised;
         ip += length;
@@ -343,4 +345,5 @@ raised:
 #undef CONV
 #undef JUMP
 #undef CALLING_OUT
+#undef STACK_FREE_FROM_HERE
 }
