@@ -107,6 +107,7 @@ sealed unsafe class World : IDisposable
         api.AddFunction(new("rest", &Rest, default, [], flags: ApiDescription.TakesTimeFlag));
         api.AddFunction(new("turn", &Turn, point, [point], ["point"]));
         api.AddFunction(new("send_hit", &SendHit, default, [types.Find("fx_scripting_handle"), f32], ["to", "payload"]));
+        api.AddFunction(new("nudge", &Nudge, default, [types.Find("fx_scripting_handle"), f32], ["thing", "by"]));
         api.AddClass("Night", types.Record<Night>("Night"), methods:
         [
             new("get_power", &GetPower, f32, [], flags: ApiDescription.PureFlag), new("set_power", &SetPower, default, [f32], ["value"]),
@@ -120,6 +121,7 @@ sealed unsafe class World : IDisposable
         api.AddFunction(new("floats.has", &HasItem, types.Of<bool>(), [floats, f32], ["list", "item"], flags: ApiDescription.PureFlag));
         api.AddFunction(new("floats.taken", &TakeList, floats, [floats], ["list"]));
         api.AddFunction(new("floats.done", &GiveBack, default, [floats], ["list"]));
+        api.AddFunction(new("floats.fill", &FillList, default, [floats, floats], ["list", "from"]));
         api.AddComponent("Lamp", types.Record<Lamp>("Lamp"), &GetLamp, &AddLamp, &RemoveLamp, doc: "A light.");
         HitEvent = api.AddEvent("hit", f32);
         NamedEvent = api.AddEvent("named", label);
@@ -169,6 +171,7 @@ sealed unsafe class World : IDisposable
         var root = JsonNode.Parse(description)!;
         root["lists"] = JsonNode.Parse("""[ { "type": "floats", "item": "float", "title": "list of numbers" } ]""");
         Named(root, "events", "hit")["send"] = "send_hit";
+        Named(root, "functions", "nudge")["params"]![0]!["own"] = true;
         var night = Named(root, "classes", "Night");
         night["script"] = true;
         night["former"] = new JsonArray("Dusk");
@@ -254,6 +257,9 @@ sealed unsafe class World : IDisposable
     static void SendHit(void* context, void** args, void* result) => kept.Add($"hit {*(ulong*)args[0]} {*(float*)args[1]}");
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void Nudge(void* context, void** args, void* result) => kept.Add($"nudge {*(ulong*)args[0]} {*(float*)args[1]}");
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static void GetPower(void* context, void** args, void* result) => *(float*)result = *(ulong*)args[0] < Things ? Power[*(ulong*)args[0]] : 0;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -297,6 +303,14 @@ sealed unsafe class World : IDisposable
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static void GiveBack(void* context, void** args, void* result) => Taken--;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void FillList(void* context, void** args, void* result)
+    {
+        var (list, from) = (ListOf(args[0]), ListOf(args[1]).ToArray());
+        list.Clear();
+        list.AddRange(from);
+    }
 
     /// <summary>Text that is there later.</summary>
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

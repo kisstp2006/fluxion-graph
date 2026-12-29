@@ -380,8 +380,8 @@ sealed partial class FunctionCompiler
         return r;
     }
 
-    /// <summary>Whether a method is told of no thing, neither by a wire nor by a value: it is of the one the graph is on.</summary>
-    bool IsOwnThing(Node n, string pin) => pin == Catalog.OfMethod && cat.WireInto(f, n, pin) == null && !n.Values.ContainsKey(pin) && cat.IsSelfUnlessWired(n, pin);
+    /// <summary>Whether a call is told of no thing, neither by a wire nor by a value: it is of the one the graph is on.</summary>
+    bool IsOwnThing(Node n, string pin) => cat.WireInto(f, n, pin) == null && !n.Values.ContainsKey(pin) && cat.IsSelfUnlessWired(n, pin);
 
     static bool Overlap(Val a, Val b) =>
         a.Slot.Const == b.Slot.Const && a.Slot.Offset < b.Slot.Offset + b.Type.Size && b.Slot.Offset < a.Slot.Offset + a.Type.Size;

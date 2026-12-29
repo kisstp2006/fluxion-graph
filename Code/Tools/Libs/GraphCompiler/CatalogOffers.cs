@@ -174,7 +174,7 @@ public sealed partial class Catalog
             { Origin: NodeOrigin.Graph } => 0,
             { Common: true } => 1,
             { Pin: Of } => 2,
-            { Pin: OfMethod } when Api.Function(e.Member) is { } fn && Api.Classes.GetValueOrDefault(fn.Class) is { IsOfThings: true } => 2,
+            { Kind: "call" } when Api.Function(e.Member) is { } function && IsOwnThing(function, e.Pin) => 2,
             // A record of many values that takes this as one of them.
             { Kind: "make" } when fromOutput => 4,
             _ => 3,

@@ -193,9 +193,15 @@ sealed unsafe partial class SoundTests
         f.Link(Node(f, "var.get", "other"), "value", Next(f, ref last, "call", "Night.play_thunder"), "self");
         Next(f, ref last, "send", "hit").Set("payload", 8);
         f.Link(Node(f, "var.get", "other"), "value", Next(f, ref last, "send", "hit"), "of");
+        // A function whose parameter is the graph's own thing unless another is wired.
+        Next(f, ref last, "call", "nudge").Set("by", 2);
+        f.Link(Node(f, "var.get", "other"), "value", Next(f, ref last, "call", "nudge").Set("by", 1), "thing");
         tried.UnionWith(f.Nodes.Select(n => n.Kind));
         using var on = world.Run(g, i => { ulong three = 3; i.Set("other", &three); });
-        Check(string.Join("; ", world.Kept) == "4; 5; 6; thunder 7 0.5; thunder 3 0; hit 7 8; hit 3 0" && World.Power[World.Own] == 6 && World.Power[3] == 7, string.Join("; ", world.Kept));
+        Check(string.Join("; ", world.Kept) == "4; 5; 6; thunder 7 0.5; thunder 3 0; hit 7 8; hit 3 0; nudge 7 2; nudge 3 1" && World.Power[World.Own] == 6 && World.Power[3] == 7, string.Join("; ", world.Kept));
+
+        var looks = new Catalog(world.Api, g).Look(f, Node(f, "call", "nudge")).Inputs;
+        Check(looks.Single(s => s.Name == "thing") is { IsSelf: true, CanBeSet: false } && looks.Single(s => s.Name == "by") is { IsSelf: false, CanBeSet: true }, "shown as its own thing");
 
         string Problem(string kind, string member)
         {
@@ -278,6 +284,24 @@ sealed unsafe partial class SoundTests
             string wanted = way switch { "flow.break" => "5 5", "return" => "5", "nothing" => "0", _ => "5 6 7 7" };
             Check(string.Join(" ", world.Kept) == wanted && World.Taken == 0, $"{way}: {string.Join(" ", world.Kept)}, {World.Taken} copies left");
         }
+
+        // A variable's list is its own: set, it holds what the other does, and is the same list still.
+        World.Lists.Clear();
+        World.Lists.AddRange([[1], [2, 3]]);
+        world.Kept.Clear();
+        g = Graph(("all", "floats"), ("others", "floats"));
+        f = Hook(g, out last);
+        var set = Next(f, ref last, "var.set", "all");
+        f.Link(Node(f, "var.get", "others"), "value", set, "value");
+        each = Next(f, ref last, "list.add").Set("item", 4);
+        f.Link(set, "value", each, "list");
+        using (var on = world.Run(g, on =>
+               {
+                   WithList(on);
+                   ulong second = 2;
+                   on.Set("others", &second);
+               }))
+            Check(World.Get<ulong>(on, "all") == 1 && World.Lists is [[2, 3, 4], [2, 3]], $"a list set: {World.Get<ulong>(on, "all")}, {string.Join(" | ", World.Lists.Select(list => string.Join(" ", list)))}");
 
         g = Graph();
         f = Hook(g, out last);
