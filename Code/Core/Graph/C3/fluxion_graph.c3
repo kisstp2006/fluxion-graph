@@ -272,6 +272,8 @@ extern fn void* fx_graph_instance_memory(Instance instance);
 extern fn bool fx_graph_instance_variable(Instance instance, char* name, usz len, Value* out);
 extern fn CInt fx_graph_instance_set(Instance instance, char* name, usz len, void* value);
 extern fn bool fx_graph_instance_at_initial(Instance instance, char* name, usz len);
+extern fn CInt fx_graph_instance_keep(Instance instance, char* name, usz len, bool keeps);
+extern fn bool fx_graph_instance_keeps(Instance instance, char* name, usz len);
 extern fn Header* fx_graph_module_image(Runtime runtime, ulong mod);
 extern fn uint fx_graph_node_at(Header* image, uint function, uint pc);
 
@@ -479,6 +481,14 @@ fn void? Instance.set(self, String name, void* value) => check(fx_graph_instance
  Whether a variable holds its initial value, its text by what it says.
 *>
 fn bool Instance.at_initial(self, String name) => fx_graph_instance_at_initial(self, name.ptr, name.len);
+
+<*
+ Whether a variable keeps what it holds as a reload gives it another initial
+ value, as one that a level or a person gave something: one that holds its
+ initial value takes the new one otherwise.
+*>
+fn void? Instance.keep(self, String name, bool keeps = true) => check(fx_graph_instance_keep(self, name.ptr, name.len, keeps));
+fn bool Instance.keeps(self, String name) => fx_graph_instance_keeps(self, name.ptr, name.len);
 
 <*
  The node an instruction came from, NONE if none.

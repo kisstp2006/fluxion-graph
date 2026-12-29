@@ -468,6 +468,12 @@ FX_GRAPH_API fx_scripting_status fx_graph_instance_set(fx_graph_instance *instan
 /* Whether a variable holds its initial value: its text by what it says.
  * False if there is no variable by that name. */
 FX_GRAPH_API bool fx_graph_instance_at_initial(const fx_graph_instance *instance, const char *name, size_t len);
+/* A reload gives a variable that holds its initial value the new code's: also
+ * one that the graph moved away and back, as nothing takes note of each write.
+ * One that keeps what it holds has it still, over every reload: for what a
+ * level or a person gave it, whatever that is. */
+FX_GRAPH_API fx_scripting_status fx_graph_instance_keep(fx_graph_instance *instance, const char *name, size_t len, bool keeps);
+FX_GRAPH_API bool fx_graph_instance_keeps(const fx_graph_instance *instance, const char *name, size_t len);
 
 /* ------------------------------------------------------------------ waiting
  *

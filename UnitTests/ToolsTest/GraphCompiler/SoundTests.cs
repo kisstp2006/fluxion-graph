@@ -767,6 +767,39 @@ sealed unsafe partial class SoundTests(World world)
         Check(After(0) == 2, "until its rest has passed");
     }
 
+    /// <summary>The code begins with other values: a variable that holds what it began with has the new one, unless it was to keep that.</summary>
+    void NewInitialValuesTest()
+    {
+        byte[] Image(int step, string note, int count)
+        {
+            var g = new GraphFile { Name = "door" };
+            g.Variables.Add(new Variable { Name = "note", Type = "ReflectStr", Default = note });
+            g.Variables.Add(new Variable { Name = "step", Type = "int", Default = step });
+            g.Variables.Add(new Variable { Name = "count", Type = "int", Default = count });
+            if (count > 2) g.Variables.Insert(0, new Variable { Name = "extra", Type = "int", Default = 9 });
+            Hook(g, out _);
+            return GraphCompiler.Compile(g, world.Api).Image!;
+        }
+        ulong module = world.Load(Image(0, "hello", 1));
+        using GraphInstance never = world.Vm.CreateInstance(module), changed = world.Vm.CreateInstance(module), kept = world.Vm.CreateInstance(module);
+        string Has(GraphInstance on) => $"{World.Get<int>(on, "step")} {World.Get<ReflectStr>(on, "note")} {World.Get<int>(on, "count")}";
+        var seven = 7;
+        changed.Set("step", &seven);
+        kept.Keep("step");
+        kept.Keep("note");
+        kept.Keep("count");
+        kept.Keep("count", false);
+        Check(kept.Keeps("step") && kept.Keeps("note") && !kept.Keeps("count") && !never.Keeps("step") && !never.Keeps("gone"), "which are kept");
+        Check(world.Host.Reload(module, Image(1, "good day", 2)) == ScriptingStatus.Ok, "reloaded");
+        Check((Has(never), Has(changed), Has(kept)) == ("1 good day 2", "7 good day 2", "0 hello 2"), $"{Has(never)}, {Has(changed)}, {Has(kept)}");
+        Check(kept.Keeps("step") && !kept.AtInitial("step") && never.AtInitial("note"), "still kept");
+        Check(world.Host.Reload(module, Image(0, "", 3)) == ScriptingStatus.Ok, "and again, with one before them");
+        Check((Has(never), Has(changed), Has(kept)) == ("0  3", "7  3", "0 hello 3") && kept.Keeps("note") && !kept.Keeps("extra"), $"{Has(never)}, {Has(changed)}, {Has(kept)}");
+        kept.Keep("step", false);
+        Check(world.Host.Reload(module, Image(4, "bye", 3)) == ScriptingStatus.Ok, "a third time");
+        Check((Has(never), Has(changed), Has(kept)) == ("4 bye 3", "7 bye 3", "4 hello 3"), $"{Has(never)}, {Has(changed)}, {Has(kept)}");
+    }
+
     /// <summary>What the graph is on, in an engine none of whose functions takes a handle.</summary>
     void SelfWithoutAFunctionThatTakesItTest()
     {

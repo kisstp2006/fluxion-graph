@@ -394,7 +394,9 @@ takes. In C it is `fx_graph_set_said` and `fx_graph_said_value`.
   engine function that raised: each is reported against the graph's file,
   with the node's id as its line, through the host's diagnostics.
 - **A reload keeps the game.** Instances stay put; their variables are
-  carried over by name and type into the new layout. An engine function may
+  carried over by name and type into the new layout. One that holds its initial
+  value takes the new code's, unless it keeps its own (`GraphInstance.Keep`), as
+  one that a level gave something. An engine function may
   reload or unload the very graph that calls it: that call ends there. An entry
   (`ScriptHost.Entry`) is asked for anew after a reload; the old one raises.
 - **What is gone says so.** The runtime's instances and clocks go with it, and

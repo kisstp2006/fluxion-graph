@@ -98,6 +98,8 @@ static unsafe partial class Native
     [LibraryImport(Lib)] internal static partial byte fx_graph_instance_variable(void* instance, byte* name, nuint len, Value* value);
     [LibraryImport(Lib)] internal static partial int fx_graph_instance_set(void* instance, byte* name, nuint len, void* value);
     [LibraryImport(Lib)] internal static partial byte fx_graph_instance_at_initial(void* instance, byte* name, nuint len);
+    [LibraryImport(Lib)] internal static partial int fx_graph_instance_keep(void* instance, byte* name, nuint len, byte keeps);
+    [LibraryImport(Lib)] internal static partial byte fx_graph_instance_keeps(void* instance, byte* name, nuint len);
     [LibraryImport(Lib)] internal static partial ImageHeader* fx_graph_module_image(void* runtime, ulong module);
     [LibraryImport(Lib)] internal static partial uint fx_graph_node_at(ImageHeader* image, uint function, uint pc);
 }
@@ -635,6 +637,22 @@ public sealed unsafe class GraphInstance : IDisposable
     {
         var bytes = System.Text.Encoding.UTF8.GetBytes(name);
         fixed (byte* p = bytes) return Native.fx_graph_instance_at_initial(Handle, p, (nuint)bytes.Length) != 0;
+    }
+
+    /// <summary>Whether a variable keeps what it holds, over every reload: for what a level or a person gave it. One
+    /// that does not has the new code's initial value where it holds the old one's, also where the graph moved it away
+    /// and back, as nothing takes note of each write.</summary>
+    public void Keep(string name, bool keeps = true)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(name);
+        fixed (byte* p = bytes) Native.Check(Native.fx_graph_instance_keep(Handle, p, (nuint)bytes.Length, (byte)(keeps ? 1 : 0)), $"keep the variable {name}");
+    }
+
+    /// <summary>Whether <see cref="Keep"/> was said of a variable.</summary>
+    public bool Keeps(string name)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(name);
+        fixed (byte* p = bytes) return Native.fx_graph_instance_keeps(Handle, p, (nuint)bytes.Length) != 0;
     }
 
     /// <summary>An event for this instance alone: its calls that wait for it have it, the payload copied. How many.
