@@ -282,7 +282,7 @@ static unsafe class Program
 
     static int Main(string[] only)
     {
-        using (var world = new World()) checks += SaidTests.RunAll(world);
+        using (var world = new World()) checks += SaidTests.RunAll(world) + LifeTests.RunAll();
         using (var world = new World()) checks += SoundTests.RunAll(world, only);
         if (only.Length > 0) return 0;
 

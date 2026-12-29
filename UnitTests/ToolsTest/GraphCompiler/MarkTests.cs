@@ -47,6 +47,35 @@ sealed unsafe partial class SoundTests
         }
     }
 
+    /// <summary>What nobody gives is what a new one has: a turn of zeros is none that turns nothing.</summary>
+    void StartsAsNewTest()
+    {
+        var api = ApiDescription.Parse("""
+            {"handle":"h","functions":[{"name":"turn","params":[{"name":"by","type":"Turn"}]}],"hooks":[{"name":"run"}],"components":[{"name":"Door","type":"Door"}],"types":[
+              {"name":"h","kind":"int","size":8,"alignment":8,"bits":64,"signed":false},{"name":"float","kind":"float","size":4,"alignment":4,"bits":32},
+              {"name":"Turn","kind":"record","size":8,"alignment":4,"default":[0,1],"fields":[{"name":"X","type":"float","offset":0},{"name":"W","type":"float","offset":4}]},
+              {"name":"Door","kind":"record","size":16,"alignment":4,"fields":[{"name":"Hinge","type":"Turn","offset":0},{"name":"Size","type":"float","offset":8,"default":2},{"name":"Wear","type":"float","offset":12}]}]}
+            """);
+        var g = Graph(("turned", "Turn"), ("door", "Door"));
+        var f = Hook(g, out var last);
+        var catalog = new Catalog(api, g);
+        string StartOf(string kind, string member, string socket, string type = "") => catalog.Look(f, Node(f, kind, member, type)).Inputs.First(s => s.Name == socket).Default?.ToJsonString() ?? "none";
+        string starts = string.Join(' ', StartOf("call", "turn", "by"), StartOf("component.set", "Door.Hinge", "value"), StartOf("component.set", "Door.Size", "value"),
+                                    StartOf("component.set", "Door.Wear", "value"), StartOf("make", "", "Size", "Door"));
+        Check(starts == "[0,1] [0,1] 2 0 2", starts);
+
+        g = Graph(("turned", "Turn"), ("door", "Door"));
+        f = Hook(g, out last);
+        Next(f, ref last, "call", "turn");
+        Next(f, ref last, "component.set", "Door.Size");
+        f.Link(Node(f, "make", type: "Door").Set("Wear", 3), "value", Next(f, ref last, "var.set", "door"), "value");
+        Next(f, ref last, "component.set", "Door.Hinge").Set("value", new System.Text.Json.Nodes.JsonArray(5));
+        var result = GraphCompiler.Compile(g, api);
+        Check(result.Problems.Count == 0 && Has(result.Image!, 0, 1) && Has(result.Image!, 2) && Has(result.Image!, 0, 1, 2, 3) && Has(result.Image!, 5, 1), Said(result));
+
+        static bool Has(byte[] image, params float[] numbers) => image.AsSpan().IndexOf([.. numbers.SelectMany(BitConverter.GetBytes)]) >= 0;
+    }
+
     /// <summary>Through a wire to "of", on another thing than its own; one without a lamp is an error at the node.</summary>
     void ComponentsOfOthersTest()
     {
@@ -115,7 +144,7 @@ sealed unsafe partial class SoundTests
         var f = Hook(g, out _);
         var catalog = new Catalog(world.Api, g);
         var entries = catalog.Entries(f).Where(e => e.Category == "Lamp").ToList();
-        Check(string.Join(", ", entries.Select(e => e.Title)) == "Lamp energy, Set Lamp energy, Lamp at, Set Lamp at, Lamp name, Lamp colour, Set Lamp colour, " +
+        Check(string.Join(", ", entries.Select(e => e.Title)) == "Energy, Set energy, At, Set at, Name, Colour, Set colour, " +
               "Has Lamp, Add Lamp, Take off Lamp", string.Join(", ", entries.Select(e => e.Title)));
         foreach (var e in entries)
         {

@@ -79,12 +79,14 @@ public sealed partial class Catalog
 
     string TitleOf(NodeKind row, string member, string type)
     {
-        string title = row.Title.Replace("{member}", MemberInWords(row, member)).Replace("{type}", TypeInWords(type));
+        string named = MemberInWords(row, member);
+        if (row.For is OfferedFor.FieldsToSet) named = Continued(named);
+        string title = row.Title.Replace("{member}", named).Replace("{type}", TypeInWords(type));
         return title.Length > 0 && row.Title.StartsWith('{') && row.For is OfferedFor.Values ? char.ToUpperInvariant(title[0]) + title[1..] : title;
     }
 
-    /// <summary>What a node names, in words: "Sound.play_one_shot" is "Play one shot", "Light3D.energy" is "Light3D energy". What a
-    /// person of the project named is called as they did.</summary>
+    /// <summary>What a node names, in words: "Sound.play_one_shot" is "Play one shot", "Light3D.energy" is "Energy", whose
+    /// component is the node's group. What a person of the project named is called as they did.</summary>
     string MemberInWords(NodeKind row, string member)
     {
         switch (row.For)
@@ -95,7 +97,7 @@ public sealed partial class Catalog
             case OfferedFor.Events or OfferedFor.Sends: return Api.Event(member) is { Node.Title: { Length: > 0 } title } ? title : EventInWords(member);
             case OfferedFor.Components: return ComponentInWords(member);
             case OfferedFor.Fields or OfferedFor.FieldsToSet:
-                return Api.Field(member) is { } field ? $"{ComponentInWords(field.Component.Name)} {PathInWords(field.Path)}" : member;
+                return FieldInWords(row, member);
             case OfferedFor.ScriptFields or OfferedFor.ScriptFieldsToSet:
                 return Api.FieldOfScript(member) is { } own ? own.Node.Title.Length > 0 ? own.Node.Title : WithItsClass(own.FullName) : member;
             default: return member;
@@ -111,7 +113,10 @@ public sealed partial class Catalog
 
     string ComponentInWords(string name) => Api.Component(name) is { Node.Title: { Length: > 0 } title } ? title : name;
 
-    static string PathInWords(string path) => string.Join(' ', path.Split('.').Select(part => InWords(part) is { Length: > 1 } words && !char.IsUpper(words[1]) ? char.ToLowerInvariant(words[0]) + words[1..] : InWords(part)));
+    static string PathInWords(string path) => string.Join(' ', path.Split('.').Select(part => Continued(InWords(part))));
+
+    /// <summary>Words in the midst of others: "Energy" is "energy", and "FPS" stays.</summary>
+    static string Continued(string words) => words.Length > 1 && !char.IsUpper(words[1]) ? char.ToLowerInvariant(words[0]) + words[1..] : words;
 
     bool IsScript(string owner) => Api.Classes.GetValueOrDefault(owner) is { IsScript: true };
 

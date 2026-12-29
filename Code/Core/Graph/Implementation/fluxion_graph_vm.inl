@@ -229,9 +229,9 @@ dispatch:
         for (uint32_t i = 0; i < n; i++) args[i] = f + ip[4 + i];
         CALLING_OUT();
         c->invoke(c->context, args, ip[2] == FX_GRAPH_NONE ? NULL : AT(2));
-        if (FX_UNLIKELY(fx_scripting_raised())) {
+        if (FX_UNLIKELY(must_end(u, inst))) {
             locate_raise(u, fi, (uint32_t)(ip - code));
-            goto raised;
+            goto ended;
         }
         /* Text the engine gives lasts until its next text: kept for the calls running. */
         if (FX_UNLIKELY(c->text_count) && !keep_texts(st, AT(2), u->texts + c->text_first, c->text_count, 0)) goto no_text;
@@ -279,9 +279,9 @@ dispatch:
         if (rt->events) {
             CALLING_OUT();
             fx_scripting_emit(rt->events, u->events[ip[1]], ip[2] == FX_GRAPH_NONE ? NULL : AT(2));
-            if (FX_UNLIKELY(fx_scripting_raised())) {
+            if (FX_UNLIKELY(must_end(u, inst))) {
                 locate_raise(u, fi, (uint32_t)(ip - code));
-                goto raised;
+                goto ended;
             }
         }
         ip += 3;
@@ -290,29 +290,29 @@ dispatch:
     CASE(WAIT) CASE(HEAR) return suspend(u, inst, base, fo, ip, 0);
     CASE(AWAIT) {
         CALLING_OUT();
-        fx_graph_outcome how = begin_call(u, st, base, fo, ip);
+        fx_graph_outcome how = begin_call(u, inst, st, base, fo, ip);
         if (how == FX_GRAPH_WAITS) return suspend(u, inst, base, fo, ip, rt->begun);
-        if (FX_UNLIKELY(how == FX_GRAPH_RAISED)) goto raised;
+        if (FX_UNLIKELY(how == FX_GRAPH_RAISED)) goto ended;
         ip += 4 + ip[3];
         NEXT();
     }
     CASE(MARK) {
         if (FX_UNLIKELY(inst->watched)) {
             CALLING_OUT();
-            if (FX_UNLIKELY(!tell_watch(u, inst, base, fo, ip))) goto raised;
+            if (FX_UNLIKELY(!tell_watch(u, inst, base, fo, ip))) goto ended;
         }
         ip += 5;
         NEXT();
     }
     CASE(GETF) CASE(SETF) {
         STACK_FREE_FROM_HERE();
-        if (FX_UNLIKELY(!reach_field(st, u, inst, base, fo, ip))) goto raised;
+        if (FX_UNLIKELY(!reach_field(st, u, inst, base, fo, ip))) goto ended;
         ip += 4;
         NEXT();
     }
     CASE(HASC) CASE(ADDC) CASE(DROPC) {
         CALLING_OUT();
-        if (FX_UNLIKELY(!reach_component(u, inst, base, fo, ip))) goto raised;
+        if (FX_UNLIKELY(!reach_component(u, inst, base, fo, ip))) goto ended;
         ip += *ip == FX_GRAPH_OP_HASC ? 4 : 3;
         NEXT();
     }
@@ -321,7 +321,7 @@ dispatch:
     CASE(NOW) CASE(RAND) CASE(THERE) CASE(EQ_TEXT) CASE(TEXT_OF) CASE(JOIN) CASE(CALC_F32) CASE(CALC_F64) CASE(SAY) {
         STACK_FREE_FROM_HERE();
         const uint32_t length = work_out(st, u, inst, base, fo, ip);
-        if (FX_UNLIKELY(!length)) goto raised;
+        if (FX_UNLIKELY(!length)) goto ended;
         ip += length;
         NEXT();
     }
@@ -333,6 +333,9 @@ no_text:
     raise_at_node(u, fi, (uint32_t)(ip - code), FX_GRAPH_ERROR_OUT_OF_MEMORY, "no memory for text");
 raised:
     return FX_GRAPH_RAISED;
+/* By what the engine did: it raised, or the code went. */
+ended:
+    return fx_scripting_raised() ? FX_GRAPH_RAISED : FX_GRAPH_CANCELLED;
 
 #undef CASE
 #undef NEXT

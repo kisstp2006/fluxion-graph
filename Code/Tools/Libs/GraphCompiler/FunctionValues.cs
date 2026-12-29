@@ -280,7 +280,7 @@ sealed partial class FunctionCompiler
                 foreach (var fl in t.Fields)
                 {
                     var ft = Type(fl.Type);
-                    Move(new(d.Slot.At(fl.Offset), ft), Input(n, fl.Name, ft));
+                    Move(new(d.Slot.At(fl.Offset), ft), Input(n, fl.Name, ft, fl.Default));
                 }
                 return d;
             }

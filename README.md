@@ -254,8 +254,8 @@ A pure node is only `Seen`: it has no turn of its own. One that asks again - a
 loop, a wait until - is `Ran` each time it asks. `mark.Calls()` are the graph's
 own functions it is in, and `mark.Frame` tells a deeper call of the same function
 from the one around it. What is told may take its time, which is all a
-breakpoint needs; it loads and reloads no graph meanwhile. What it throws ends
-the call, as an error at the node. In C it is `fx_graph_set_watch`,
+breakpoint needs. What it throws ends the call, as an error at the node; a
+reload of the graph meanwhile ends it too, with none. In C it is `fx_graph_set_watch`,
 `fx_graph_instance_set_watched` and `fx_graph_mark_value`.
 
 ## Said
@@ -285,8 +285,10 @@ takes. In C it is `fx_graph_set_said` and `fx_graph_said_value`.
   the VM finds them when it loads, so an image outlives a rebuilt engine
   whose fields lie elsewhere, and refuses one whose functions or fields changed. Every instruction is verified
   then: operands inside their frame and aligned for their type, jumps onto
-  instructions, calls that give what the callee takes. Running checks
-  nothing.
+  instructions, calls that give what the callee takes, no list kept over a
+  wait. Running checks nothing. An image is code all the same, to be trusted
+  like a DLL: that a place in a frame holds what is read there is the
+  compiler's word.
 - **The compiler tells all that is wrong at once**, each at its node and pin,
   with the wire to take off where there is one: a ring of values that wait for
   each other, a value of the wrong kind, a call of what is gone. What does not
@@ -322,7 +324,11 @@ takes. In C it is `fx_graph_set_said` and `fx_graph_said_value`.
   wait. All of it is on the thread that ticks.
 - **Who calls a graph's function from outside** gets nothing at once from one
   that waits; `GraphInstance.Call` tells it the result once it is there, or
-  that it never comes.
+  that it never comes. When it says `Raised`, `GraphInstance.Error` is why, and
+  no error is left pending.
+- **Graphs that set each other off are stopped.** A handler that sends its own
+  event ends in an error at its node once 64 runs are in one another, before
+  the thread's stack does.
 - **Text is kept where it is used.** A text constant points into the
   image. Text an engine function gives, a call is given or a variable is
   read as is copied onto the thread's text, which lasts until the next
@@ -333,7 +339,12 @@ takes. In C it is `fx_graph_set_said` and `fx_graph_said_value`.
   engine function that raised: each is reported against the graph's file,
   with the node's id as its line, through the host's diagnostics.
 - **A reload keeps the game.** Instances stay put; their variables are
-  carried over by name and type into the new layout.
+  carried over by name and type into the new layout. An engine function may
+  reload or unload the very graph that calls it: that call ends there. An entry
+  (`ScriptHost.Entry`) is asked for anew after a reload; the old one raises.
+- **What is gone says so.** The runtime's instances and clocks go with it, and
+  each of them used after that, or after its own `Dispose`, throws an
+  `ObjectDisposedException`.
 - **A value as text** is what a person reads: an enum by its name, a record as
   `(1, 2)`, a float with as few digits as say it. A sine and its like, text put
   together and chance are instructions out of the interpreter's way, which it calls.

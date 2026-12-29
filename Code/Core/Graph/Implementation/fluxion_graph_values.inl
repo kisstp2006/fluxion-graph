@@ -145,7 +145,7 @@ CALC(calculate_f32, float, f)
 CALC(calculate_f64, double, )
 #undef CALC
 
-/* One of these at ip: how long it is, or 0 if it raised. */
+/* One of these at ip: how long it is, or 0 if the call ends there. */
 static FX_NOINLINE uint32_t work_out(vm_stack *st, unit *u, fx_graph_instance *inst, uint8_t *base, uint32_t fo, const uint32_t *ip) {
     uint8_t *f = base + fo + sizeof(frame_head), *to = f + ip[1];
     fx_graph_runtime *rt = u->rt;
@@ -160,7 +160,7 @@ static FX_NOINLINE uint32_t work_out(vm_stack *st, unit *u, fx_graph_instance *i
     case FX_GRAPH_OP_THERE: {
         const uint64_t thing = thing_of(inst, f, ip[2]);
         *to = thing && (!rt->there || rt->there(rt->there_context, thing));
-        if (FX_LIKELY(!fx_scripting_raised())) return length;
+        if (FX_LIKELY(!must_end(u, inst))) return length;
         locate_raise(u, function, pc);
         return 0;
     }

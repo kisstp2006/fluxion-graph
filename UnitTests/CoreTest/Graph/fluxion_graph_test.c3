@@ -90,6 +90,7 @@ fn void runs_a_graph() @test
 	test::@check(@catch(on_door.set("nope", &none)) == scripting::NOT_FOUND, "no such variable");
 	test::@check(vm.image(door).node_at(0, 0) == graph::NONE, "no lines");
 	test::@check(vm.waiting() == 0, "nothing waits");
+	test::@check(vm.later() == 0 && vm.later_size(1) == 0 && !vm.finish(1), "nothing that takes time");
 
 	buf[0] = 0;
 	ulong bad;
