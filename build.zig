@@ -59,25 +59,12 @@ pub fn build(b: *std.Build) void {
     b.step("bench", "Time the VM").dependOn(&run_bench.step);
 
     // zig build test-managed: the C# runtime layer and the compiler.
-    // zig build test-editor -Deditor [-- picture.png]: the editor, over Fluxion UI.
     if (shared) |lib| {
         const dotnet = b.option([]const u8, "dotnet", "Path to the .NET SDK's dotnet") orelse "dotnet";
         const managed = dotnetRun(b, dotnet, "UnitTests/ToolsTest/GraphCompiler/Fluxion.Graph.Compiler.Tests.csproj", lib, scripting, reflect);
         managed.addArg("--");
         managed.addPassthruArgs();
         b.step("test-managed", "Run the C# layer's and the compiler's tests (.NET 10)").dependOn(&managed.step);
-        const with_editor = b.option(bool, "editor", "Add the editor's tests, which fetch Fluxion UI") orelse false;
-        if (with_editor) if (b.lazyDependency("fluxion_ui", .{ .target = target, .optimize = core_optimize })) |ui| {
-            const font = ui.builder.dependency("fluxion_font", .{ .target = target });
-            const editor = dotnetRun(b, dotnet, "UnitTests/EditorTest/GraphEditor/Fluxion.Graph.Editor.Tests.csproj", lib, scripting, reflect);
-            editor.addDirectoryArg2(nativeOf(ui, "fluxion_ui").getEmittedBin().dirname(), .{ .prefix = "--property:FluxionUiNativeDir=", .make_absolute = true });
-            editor.addFileArg2(ui.path("Code/RendererCore/UI/Managed/Fluxion.UI.csproj"), .{ .prefix = "--property:FluxionUiProject=", .make_absolute = true });
-            editor.addDirectoryArg2(nativeOf(font, "fluxion_font").getEmittedBin().dirname(), .{ .prefix = "--property:FluxionFontNativeDir=", .make_absolute = true });
-            editor.addFileArg2(font.path("Code/RendererCore/Fonts/Managed/Fluxion.Font.csproj"), .{ .prefix = "--property:FluxionFontProject=", .make_absolute = true });
-            editor.addArg("--");
-            editor.addPassthruArgs();
-            b.step("test-editor", "Run the editor's tests (.NET 10); a path after -- gets a picture of a graph").dependOn(&editor.step);
-        };
     }
 
     // zig build test-c3: the C3 module's tests, against the static libraries.

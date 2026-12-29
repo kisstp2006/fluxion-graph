@@ -5,8 +5,9 @@ A graph compiles to bytecode that a small VM in C runs as one more runtime
 of [Fluxion Scripting](https://github.com/kisstp2006/fluxion-scripting)'s
 host, so it calls the same engine functions, handles the same events and is
 called as the same hooks as every other language, and reloads while the
-game runs. The model, the compiler and the editor are C#, where a graph is
-easy to work on; what runs it is C, where it is fast.
+game runs. The model and the compiler are C#, where a graph is easy to work
+on; what runs it is C, where it is fast. Graphs are drawn in the
+[Fluxion editor](https://github.com/kisstp2006/fluxion-editor-v2).
 
 ![A graph in the editor](Data/Docs/graph-editor.png)
 
@@ -14,7 +15,7 @@ easy to work on; what runs it is C, where it is fast.
 | --- | --- |
 | `Code/Core/Graph/` | The image format and the VM: the C header and core (`Implementation/`), the C3 module (`C3/`) and the thin C# layer (`Managed/`, `Fluxion.Graph`). |
 | `Code/Tools/Libs/GraphCompiler/` | `Fluxion.Graph.Compiler`: the graph's file, the catalog of nodes read from the engine's API, and the compiler. |
-| `Code/Editor/GraphEditor/` | `Fluxion.Graph.Editor`: the view on [Fluxion UI](https://github.com/kisstp2006/fluxion-ui) - the canvas, its theme, the layout and what the pointer and keys do. |
+
 
 ## A graph
 
@@ -410,18 +411,6 @@ takes. In C it is `fx_graph_set_said` and `fx_graph_said_value`.
 - **The editor lights what runs.** What the marks tell it (see [Watched](#watched))
   it shows as a glow, and what a pin held beside it.
 
-## The editor
-
-`GraphView` draws a function on a Fluxion UI frame and takes the pointer
-and the keys; `Canvas` keeps where the view is and what is picked. Dark,
-rounded nodes on a grid, each with a header in its category's colour, pins
-and links coloured by type, math and logic as their symbol alone. The wheel
-zooms about the pointer, the middle button pans; a drag from a pin draws a
-link, from a fed input takes it off; a box picks; Delete, Ctrl+A, F, C (a
-comment round what is picked), D (a copy); a second press on a link leads
-it through a reroute point, on a call of the graph's own function opens it.
-What it asks of the program - a node to make, a function to open - it says
-in its `Outcome`.
 
 ## Speed
 
@@ -496,8 +485,8 @@ zig build native      # zig-out: fluxion_graph (shared), fluxion_graph_static, a
 A C or C3 program links `fluxion_graph_static` with Fluxion Scripting's,
 Reflect's and JSON's static libraries, or the shared `fluxion_graph` with
 `FX_GRAPH_SHARED` defined. `Fluxion.Graph` loads the shared library from
-beside the program and builds on `Fluxion.Scripting`; the compiler and the
-editor are plain C#. Their dependencies are fetched by the build.
+beside the program and builds on `Fluxion.Scripting`; the compiler is plain
+C#. Their dependencies are fetched by the build.
 
 ## The tests
 
@@ -505,7 +494,7 @@ editor are plain C#. Their dependencies are fetched by the build.
 | --- | --- |
 | `UnitTests/CoreTest/Graph/` | The C and C3 tests, on images laid out by hand; all that waits, by itself and at random beside a list of what must go on when; components and their fields; marks, told and counted; an entry on many instances while they come and go; messages; text, sines and chance; and twenty thousand images broken at random. |
 | `UnitTests/ToolsTest/GraphCompiler/` | An API given from C#, a graph built, written and read back, compiled, loaded and run: hooks, a loop, a handler, a wait, a method on its object, vectors, an error at its node, marks, a reload. Components' fields, and what is told of a watched graph, in its order. Each kind of node run, by a table of what it comes to; a plugin's rows and writers, and broken ones. What an editor is told of the nodes, that all it offers at a wire compiles, and what mends a problem. Messages said and heard. What is seen without an event for each mark, the same as the marks tell on graphs at random; many instances called at once. Rings, thousands of nodes in a row, broken files, numbers of every size against C#, every problem at once, and hundreds of graphs put together at random, those that compile loaded and run, what they wait for coming or not, and doing the same with marks as without. Four hundred more that all mean something, against a plain interpreter in C# that works out the same (`ValuesByChanceTest`; by its name forty thousand, and with a number that one). |
-| `UnitTests/EditorTest/GraphEditor/` | The editor without a window: frames read back as commands, and the pointer and keys acting on a graph. |
+
 | `Tools/Bench/` | The benchmark. |
 
 ```bash
@@ -514,7 +503,7 @@ zig build bench                         # the VM timed
 zig build test-c3 -Dc3c=<c3c>           # the C3 module
 zig build test-managed                  # the C# layer and the compiler (.NET 10)
 zig build test-managed -- NumbersOfEverySizeTest SpeedOfWaitingTest   # some of its tests by name, with their times
-zig build test-editor -Deditor          # the editor; -- picture.png draws one
+
 ```
 
 On an x86-64 computer it is built for processors with AVX2 and FMA (x86-64-v3),
