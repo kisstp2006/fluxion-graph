@@ -88,6 +88,7 @@ static unsafe partial class Native
     [LibraryImport(Lib)] internal static partial nuint fx_graph_call_each(nint* instances, nuint count, ScriptEntry* entry, void** args, ulong* changes, int* how);
     [LibraryImport(Lib), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl), typeof(CallConvSuppressGCTransition)])]
     internal static partial nuint fx_graph_waiting(void* runtime);
+    [LibraryImport(Lib)] internal static partial void fx_graph_find_held(void* runtime, ulong* numbers, nuint count, bool* held);
     [LibraryImport(Lib)] internal static partial int fx_graph_instance_create(void* runtime, ulong module, ulong self, void* clock, void** instance);
     [LibraryImport(Lib)] internal static partial void fx_graph_instance_set_tag(void* instance, void* tag);
     [LibraryImport(Lib)] internal static partial void fx_graph_instance_destroy(void* instance);
@@ -216,6 +217,14 @@ public sealed unsafe class GraphRuntime : IDisposable
     public int Tick(double seconds) => Clock.Tick(seconds);
     /// <summary>How many calls are waiting, by any clock.</summary>
     public int Waiting => (int)Native.fx_graph_waiting(Handle);
+    /// <summary>Which of these numbers, in rising order, a call that waits still has: for a host that keeps something for the calls that
+    /// look at it, by its handles, and is to let go of what none can reach any more. What only looks like one of them counts as it.</summary>
+    public void FindHeld(ReadOnlySpan<ulong> numbers, Span<bool> held)
+    {
+        if (held.Length < numbers.Length) throw new ArgumentException("there is not room for each number", nameof(held));
+        fixed (ulong* first = numbers)
+        fixed (bool* into = held) Native.fx_graph_find_held(Handle, first, (nuint)numbers.Length, into);
+    }
     /// <summary>How many calls that waited the module's last reload ended: its new code cannot go on where the old one stood.</summary>
     public int Cut(ulong module) => (int)Native.fx_graph_cut(Handle, module);
 

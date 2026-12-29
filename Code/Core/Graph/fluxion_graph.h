@@ -510,6 +510,13 @@ FX_GRAPH_API void fx_graph_begin_frame(fx_graph_runtime *runtime, fx_graph_clock
 /* How many calls are waiting, by any clock. */
 FX_GRAPH_API size_t fx_graph_waiting(const fx_graph_runtime *runtime);
 
+/* For a host that keeps something for the calls that look at it, by numbers
+ * like handles, and is to let go of what no call can reach any more: held[i]
+ * is whether a call that waits has numbers[i] in its frames, at a place of 8
+ * bytes. The numbers in rising order. What only looks like one counts as it,
+ * and a call that runs just now is not looked at. */
+FX_GRAPH_API void fx_graph_find_held(const fx_graph_runtime *runtime, const uint64_t *numbers, size_t count, bool *held);
+
 /* How many the module's last reload ended: its new code cannot go on where the
  * old one stood. 0 before its first. */
 FX_GRAPH_API size_t fx_graph_cut(const fx_graph_runtime *runtime, fx_scripting_module module);

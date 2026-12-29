@@ -489,6 +489,33 @@ size_t fx_graph_tick(fx_graph_runtime *rt, fx_graph_clock *clock, double seconds
 
 size_t fx_graph_waiting(const fx_graph_runtime *rt) { return rt->waiting; }
 
+static void find_in_line(const fx_graph_clock *clock, const uint64_t *numbers, size_t count, bool *held) {
+    const uint64_t least = numbers[0], range = numbers[count - 1] - least;
+    for (uint32_t i = 0; i < clock->count; i++) {
+        const fiber *w = clock->line[i].call;
+        if (!w) continue;
+        for (uint32_t at = 0; at + sizeof least <= w->size; at += sizeof least) {
+            uint64_t number;
+            memcpy(&number, w->frames + at, sizeof number);
+            if (number - least > range) continue;
+            size_t from = 0, to = count;
+            while (to - from > 1) {
+                const size_t middle = from + (to - from) / 2;
+                if (numbers[middle] <= number) from = middle;
+                else to = middle;
+            }
+            if (numbers[from] == number) held[from] = true;
+        }
+    }
+}
+
+void fx_graph_find_held(const fx_graph_runtime *rt, const uint64_t *numbers, size_t count, bool *held) {
+    if (!count) return;
+    memset(held, 0, count * sizeof *held);
+    find_in_line(&rt->clock, numbers, count, held);
+    for (const fx_graph_clock *clock = rt->clocks; clock; clock = clock->next) find_in_line(clock, numbers, count, held);
+}
+
 size_t fx_graph_later_size(const fx_graph_runtime *rt, uint64_t number) {
     const later *l = later_of(rt, number);
     if (!l) return 0;

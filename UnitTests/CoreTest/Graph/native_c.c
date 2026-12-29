@@ -244,7 +244,14 @@ static void test_run(void) {
     OK(call(m, inst, "waiter", NULL, NULL));
     FX_CHECK(var_i(inst, "count") == before + 1 && fx_graph_waiting(rt) == 1);
     FX_CHECK(fx_graph_tick(rt, NULL, 0.25, NULL, NULL) == 0 && fx_graph_waiting(rt) == 1);
+    /* Its frame begins with a 1 and the 0.5 it waits for: one number of 8 bytes. */
+    const uint64_t numbers[] = {7, UINT64_C(0x3F00000000000001), UINT64_C(0x3F00000000000002)};
+    bool held[3] = {true, false, true};
+    fx_graph_find_held(rt, numbers, 3, held);
+    FX_CHECK(!held[0] && held[1] && !held[2]);
     FX_CHECK(fx_graph_tick(rt, NULL, 0.3, NULL, NULL) == 1 && var_i(inst, "count") == before + 11 && fx_graph_waiting(rt) == 0);
+    fx_graph_find_held(rt, numbers, 3, held);
+    FX_CHECK(!held[0] && !held[1] && !held[2]);
 
     /* An instance of another module is refused. */
     image = mover(false, &len);

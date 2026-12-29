@@ -280,7 +280,13 @@ sealed unsafe partial class SoundTests
             if (way != "nothing") f.Link(told, "then", Node(f, way), "in");
             f.Link(each, "item", Next(f, ref last, "call", "keep"), "x");
             using var on = world.Run(g, WithList);
+            // The copy that the loop goes over is held by what waits, and by nothing once it is over.
+            Span<bool> held = [false];
+            world.Vm.FindHeld([(ulong)World.Lists.Count], held);
+            Check(held[0] == (way == "flow.next_frame"), $"{way}: whether a call that waits holds the list");
             for (int i = 0; i < 4; i++) world.Vm.Tick(0);
+            world.Vm.FindHeld([(ulong)World.Lists.Count], held);
+            Check(!held[0], $"{way}: nothing waits, and nothing is held");
             string wanted = way switch { "flow.break" => "5 5", "return" => "5", "nothing" => "0", _ => "5 6 7 7" };
             Check(string.Join(" ", world.Kept) == wanted && World.Taken == 0, $"{way}: {string.Join(" ", world.Kept)}, {World.Taken} copies left");
         }

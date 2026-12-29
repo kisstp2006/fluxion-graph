@@ -254,6 +254,7 @@ extern fn bool fx_graph_finish(Runtime runtime, ulong number, void* result);
 extern fn bool fx_graph_fail(Runtime runtime, ulong number, char* message, usz len);
 extern fn usz fx_graph_later_size(Runtime runtime, ulong number);
 extern fn usz fx_graph_waiting(Runtime runtime);
+extern fn void fx_graph_find_held(Runtime runtime, ulong* numbers, usz count, bool* held);
 extern fn CInt fx_graph_instance_create(Runtime runtime, ulong mod, ulong self, Clock clock, Instance* out);
 extern fn void fx_graph_instance_destroy(Instance instance);
 extern fn void fx_graph_instance_set_tag(Instance instance, void* tag);
@@ -339,6 +340,11 @@ fn usz Runtime.tick(self, double seconds, Clock clock = (Clock)null, MayRunFn ma
 *>
 fn void Runtime.begin_frame(self, Clock clock = (Clock)null) => fx_graph_begin_frame(self, clock);
 fn usz Runtime.waiting(self) => fx_graph_waiting(self);
+<*
+ Which of the numbers, in rising order, a call that waits has in its frames.
+ @require numbers.len == held.len
+*>
+fn void Runtime.find_held(self, ulong[] numbers, bool[] held) => fx_graph_find_held(self, numbers.ptr, numbers.len, held.ptr);
 <*
  How many calls that waited a module's last reload ended.
 *>
