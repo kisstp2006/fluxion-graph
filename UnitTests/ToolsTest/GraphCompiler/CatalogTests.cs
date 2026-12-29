@@ -286,6 +286,32 @@ sealed unsafe partial class SoundTests
         Check(!engineWithout.Entries(f).Any(e => e.Kind.StartsWith("list.") || e.Kind == "flow.for_each"), "nor offered where there are none");
     }
 
+    /// <summary>The id of a file is text in a graph's file, with a scheme before it or without, and its bytes in the code.</summary>
+    static void IdsOfFilesTest()
+    {
+        var api = ApiDescription.Parse("""
+            { "handle": "ulong", "functions": [ { "name": "Sound.play", "params": [ { "name": "sound", "type": "FileId", "endings": ["wav", "ogg"] } ] } ], "hooks": [ { "name": "run" } ],
+              "types": [ { "name": "Uuid", "kind": "record", "size": 16, "alignment": 8, "fields": [ { "name": "A", "type": "ulong", "offset": 0 }, { "name": "B", "type": "ulong", "offset": 8 } ] },
+                         { "name": "FileId", "kind": "record", "size": 16, "alignment": 8, "fields": [ { "name": "Uuid", "type": "Uuid", "offset": 0 } ] } ] }
+            """);
+        const string Id = "0197c0de-1234-7abc-8def-0123456789ab";
+        byte[]? Made(JsonNode? sound, out CompileResult made)
+        {
+            var g = Graph();
+            var f = Hook(g, out var last);
+            var play = Next(f, ref last, "call", "Sound.play");
+            if (sound != null) play.Values["sound"] = sound;
+            var look = new Catalog(api, g).Look(f, play).Inputs[1];
+            Check(look.CanBeSet && look.Endings.SequenceEqual(["wav", "ogg"]), "which files fit");
+            made = GraphCompiler.Compile(g, api);
+            return made.Image;
+        }
+        byte[] bytes = Convert.FromHexString(Id.Replace("-", ""));
+        foreach (string text in new[] { "uid://" + Id, Id }) Check(Made(text, out _).AsSpan().IndexOf(bytes) >= 0, text);
+        Check(Made("", out _) != null && Made(null, out _) != null, "none");
+        Check(Made("door.wav", out var wrong) == null && wrong.Problems is [{ Pin: "sound" } problem] && problem.Message.Contains("not a FileId"), "what is no id");
+    }
+
     /// <summary>Many graphs at once with one description, each the same as alone.</summary>
     void OnManyThreadsTest()
     {

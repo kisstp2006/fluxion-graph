@@ -17,6 +17,8 @@ public sealed record FieldInfo(string Name, string Type, int Offset)
     public bool Property { get; init; }
     /// <summary>For a handle to an asset, the asset's kind, as "texture".</summary>
     public string Kind { get; init; } = "";
+    /// <summary>For the id of a file, the endings such a file may have, as "wav"; none where any will do.</summary>
+    public IReadOnlyList<string> Endings { get; init; } = [];
     /// <summary>What it was called before.</summary>
     internal IReadOnlyList<string>? Former { get; init; }
 
@@ -45,6 +47,8 @@ public readonly record struct ParamInfo(string Name, string Type, JsonNode? Defa
 {
     /// <summary>For a handle to an asset, the asset's kind, as "sound".</summary>
     public string Kind { get; init; } = "";
+    /// <summary>For the id of a file, the endings such a file may have, as "wav"; none where any will do.</summary>
+    public IReadOnlyList<string> Endings { get; init; } = [];
 }
 
 /// <summary>How the engine wants a node of its own to be shown and found; what is left empty is made of its name and its
@@ -98,6 +102,7 @@ public sealed record ScriptField(string Class, string Name, string Type, string 
 {
     public bool CanSet { get; init; }
     public string Kind { get; init; } = "";
+    public IReadOnlyList<string> Endings { get; init; } = [];
     /// <summary>"Night.power".</summary>
     public string FullName => Class + "." + Name;
     internal string Getter => $"{Class}.{Get}{Name}";
@@ -128,6 +133,7 @@ public readonly record struct ComponentField(ComponentInfo Component, string Pat
 {
     /// <summary>For a handle to an asset, the asset's kind.</summary>
     public string Kind { get; init; } = "";
+    public IReadOnlyList<string> Endings { get; init; } = [];
     public string FullName => Component.Name + "." + Path;
 }
 
@@ -231,7 +237,7 @@ public sealed class ApiDescription
         }
         if (Type(type) is not { } held || !IsHeld(held)) return null;
         // Text set in place would not outlast the call; a property's setter copies it.
-        return new(component, string.Join('.', names), type, canSet && (field!.Property || !KeepsText(held))) { Kind = field!.Kind };
+        return new(component, string.Join('.', names), type, canSet && (field!.Property || !KeepsText(held))) { Kind = field!.Kind, Endings = field.Endings };
     }
 
     /// <summary>Whether a copy of the value's bytes, and of its text, is the whole of it.</summary>
@@ -261,7 +267,7 @@ public sealed class ApiDescription
             {
                 var field = new FieldInfo(GraphFile.Str(f, "name"), GraphFile.Str(f, "type"), Number(f, "offset"))
                 {
-                    ReadOnly = IsSet(f, "read_only"), Property = IsSet(f, "property"), Kind = GraphFile.Str(f, "kind"), Former = NodeKind.Strings(f, "former") is { Count: > 0 } former ? former : null,
+                    ReadOnly = IsSet(f, "read_only"), Property = IsSet(f, "property"), Kind = GraphFile.Str(f, "kind"), Endings = NodeKind.Strings(f, "endings"), Former = NodeKind.Strings(f, "former") is { Count: > 0 } former ? former : null,
                 };
                 if (field.Property) t.Properties.Add(field);
                 else if (f.TryGetProperty("offset", out _) && !f.TryGetProperty("bit_size", out _)) t.Fields.Add(field);
@@ -325,7 +331,7 @@ public sealed class ApiDescription
         var fields = new List<ScriptField>();
         foreach (var x in GraphFile.Items(e, "fields"))
         {
-            var field = new ScriptField(name, GraphFile.Str(x, "name"), GraphFile.Str(x, "type"), GraphFile.Str(x, "doc")) { Kind = GraphFile.Str(x, "kind") };
+            var field = new ScriptField(name, GraphFile.Str(x, "name"), GraphFile.Str(x, "type"), GraphFile.Str(x, "doc")) { Kind = GraphFile.Str(x, "kind"), Endings = NodeKind.Strings(x, "endings") };
             if (!methods.ContainsKey(field.Getter)) continue;
             field = field with { CanSet = methods.ContainsKey(field.Setter) };
             fields.Add(field);
@@ -392,7 +398,7 @@ public sealed class ApiDescription
 
     static List<ParamInfo> Params(JsonElement e) =>
         [.. GraphFile.Items(e, "params").Select(p => new ParamInfo(GraphFile.Str(p, "name"), GraphFile.Str(p, "type"),
-                                                                   p.TryGetProperty("default", out var d) ? JsonNode.Parse(d.GetRawText()) : null) { Kind = GraphFile.Str(p, "kind") })];
+                                                                   p.TryGetProperty("default", out var d) ? JsonNode.Parse(d.GetRawText()) : null) { Kind = GraphFile.Str(p, "kind"), Endings = NodeKind.Strings(p, "endings") })];
 
     static bool IsSet(JsonElement e, string name) => e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.True;
 

@@ -194,6 +194,36 @@ public sealed partial class Catalog
         return wanted.Length > 0 && Fits(wanted, type) ? Suits.Converted : null;
     }
 
+    /// <summary>How well a wire goes from an output to an input, both of nodes that are there, beside the wires that come to the
+    /// input's node already; null for not at all.</summary>
+    public Suits? SuitsBetween(Function f, End from, End to)
+    {
+        if (NodeIn(f, from.Node) is not { } giver || NodeIn(f, to.Node) is not { } taker) return null;
+        if (FindPin(f, giver, from.Pin, true) is not { } leaves || FindPin(f, taker, to.Pin, false) is not { } enters || leaves.Exec != enters.Exec) return null;
+        if (leaves.Exec) return Suits.Well;
+        if (leaves.Type.Length == 0) return Suits.Anyhow;
+        var row = Nodes.Find(taker.Kind)!;
+        if (taker.Type.Length == 0 && row.Working.Any(s => s.Name == to.Pin))
+        {
+            // What it works in may be another with this wire: the node by itself is asked, with values of the types that come to it.
+            var alone = new Function { Nodes = [taker] };
+            uint next = 0;
+            foreach (var socket in row.Working)
+            {
+                string type = socket.Name == to.Pin ? leaves.Type : Into(f, to.Node, socket.Name) is { } wire ? OutputType(f, wire.From) : "";
+                if (type.Length == 0) continue;
+                if (++next == taker.Id) next++;
+                alone.Nodes.Add(new() { Id = next, Kind = "literal", Type = type });
+                alone.Links.Add(new(new(next, "value"), new(taker.Id, socket.Name)));
+            }
+            string works = WorkingType(alone, taker);
+            if (works.Length > 0 && !Takes(row, works)) return null;
+            enters = FindPin(alone, taker, to.Pin, false) ?? enters;
+        }
+        if (enters.Type.Length == 0) return Suits.Anyhow;
+        return leaves.Type == enters.Type ? Suits.Well : Fits(leaves.Type, enters.Type) ? Suits.Converted : null;
+    }
+
     /// <summary>The node that makes a value of one type into one of another, to be put between two that do not go together; null
     /// where there is none.</summary>
     public Entry? Between(Function f, string from, string to) =>
