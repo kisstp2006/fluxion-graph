@@ -40,6 +40,10 @@ sealed class Formula
 
     public IReadOnlyList<(string Name, Term Is)> Steps { get; }
     public Term Outcome { get; }
+    /// <summary>Whether it may come to something else each time, for the same inputs.</summary>
+    public bool IsFickle { get; private set; }
+    /// <summary>Whether something in it is divided, which ends the call where whole numbers are divided by nought.</summary>
+    public bool Divides { get; private set; }
 
     readonly string text;
     readonly HashSet<string> names;
@@ -118,6 +122,7 @@ sealed class Formula
         while (Pairs[level].FirstOrDefault(Is) is { } sign)
         {
             at += sign.Length;
+            Divides |= sign is "/" or "%";
             left = new PairTerm(sign, left, Pair(level + 1));
         }
         return left;
@@ -160,6 +165,7 @@ sealed class Formula
     Term Function(string name)
     {
         if (!Functions.TryGetValue(name, out int count)) throw Wrong($"there is no function {name}");
+        IsFickle |= name is "random" or "now" or "there" or "text";
         var given = new List<Term>();
         if (!Take(")"))
         {

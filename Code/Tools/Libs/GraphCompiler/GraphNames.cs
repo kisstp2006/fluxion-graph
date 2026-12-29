@@ -10,11 +10,15 @@ public static class GraphNames
     /// <summary>What a scene writes beside the values of each script.</summary>
     static readonly string[] OfScripts = ["type", "graph", "enabled"];
 
+    /// <summary>The sockets of the run, by which a wire says where it goes.</summary>
+    static readonly string[] OfTheRun = ["in", "then"];
+
     /// <summary>What is wrong with a new name, whatever else has one; null for nothing.</summary>
     public static FormattableString? Fault(string name)
     {
         if (FaultIn(name) is { } fault) return fault;
         if (OfScripts.Contains(name, Comparer)) return $"every script has something called {name} already";
+        if (OfTheRun.Contains(name)) return $"{name} is what the sockets of the run are called";
         return null;
     }
 

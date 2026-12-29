@@ -155,8 +155,8 @@ sealed class Module(Catalog catalog, bool watched)
                     var whole = Whole(t, v);
                     for (int i = 0; i < t.Size; i++) b[i] = (byte)(whole >> (8 * i));
                     break;
-                case TypeKind.Float when t.Size == 2: BinaryPrimitives.WriteHalfLittleEndian(b, (Half)Number(v)); break;
-                case TypeKind.Float when t.Size == 4: BinaryPrimitives.WriteSingleLittleEndian(b, (float)Number(v)); break;
+                case TypeKind.Float when t.Size == 2: BinaryPrimitives.WriteHalfLittleEndian(b, (Half)Number(v, (double)Half.MaxValue)); break;
+                case TypeKind.Float when t.Size == 4: BinaryPrimitives.WriteSingleLittleEndian(b, (float)Number(v, float.MaxValue)); break;
                 case TypeKind.Float when t.Size == 8: BinaryPrimitives.WriteDoubleLittleEndian(b, Number(v)); break;
                 case TypeKind.String: texts.Add((at, TextOf(v))); break;
                 case TypeKind.Record when v is JsonArray or JsonObject:
@@ -190,8 +190,18 @@ sealed class Module(Catalog catalog, bool watched)
     /// <summary>The UUID of a text, which may have a scheme before it, as "uid://", or be empty for none.</summary>
     static Guid Uuid(string text) => text.Length == 0 ? default : Guid.Parse(text[(text.LastIndexOf('/') + 1)..]);
 
-    /// <summary>A number or an enum's name as a whole number of t's size: one that no such number holds overflows. An
-    /// unsigned one may be written as the negative number of the same bits. A fraction is cut off.</summary>
+    /// <summary>Whether a whole number is one of those of t's size. An unsigned one may be written as the negative number of the
+    /// same bits, and one described without its bits as either.</summary>
+    public static bool Holds(TypeInfo t, Int128 whole)
+    {
+        int bits = 8 * t.Size;
+        return whole >= -(Int128.One << bits - 1) && whole < Int128.One << (t.Signed ? bits - 1 : bits);
+    }
+
+    public static bool Holds(TypeInfo t, double whole) => Math.Abs(whole) < Math.Pow(2, 64) && Holds(t, (Int128)whole);
+
+    /// <summary>A number or an enum's name as a whole number of t's size: one that t does not hold overflows. A fraction is cut
+    /// off.</summary>
     static Int128 Whole(TypeInfo t, JsonNode v)
     {
         Int128 whole;
@@ -206,9 +216,11 @@ sealed class Module(Catalog catalog, bool watched)
         {
             whole = checked((Int128)Number(v));
         }
-        int bits = 8 * t.Size;
-        return whole >= -(Int128.One << bits - 1) && whole < Int128.One << bits ? whole : throw new OverflowException();
+        return Holds(t, whole) ? whole : throw new OverflowException();
     }
+
+    /// <summary>A number no larger than a type's largest, which infinity is not meant by.</summary>
+    static double Number(JsonNode v, double largest) => Number(v) is var number && double.IsFinite(number) && Math.Abs(number) > largest ? throw new OverflowException() : number;
 
     static double Number(JsonNode v) => v.GetValueKind() switch
     {

@@ -114,10 +114,10 @@ sealed unsafe partial class SoundTests
                     else h.Link(other, e.Pin, one, "value");
                     var cat = new Catalog(world.Api, with);
                     var last = fromOutput ? other : one;
-                    if (cat.IsPure(last)) h.Link(last, cat.Pins(h, last).First(p => p.Output).Name, Node(h, "text.join"), "value");
+                    if (cat.IsPure(h, last)) h.Link(last, cat.Pins(h, last).First(p => p.Output).Name, Node(h, "text.join"), "value");
                     var wire = h.Links[0];
                     var used = last;
-                    if (cat.IsPure(last)) h.Link(h.Nodes[^1], "value", used = Next(h, ref begin, "call", "keep_text"), "text");
+                    if (cat.IsPure(h, last)) h.Link(h.Nodes[^1], "value", used = Next(h, ref begin, "call", "keep_text"), "text");
                     else h.Links.Add(new(new(begin.Id, "then"), new(last.Id, cat.Pins(h, last).First(p => p.Exec && !p.Output).Name)));
                     var result = GraphCompiler.Compile(with, world.Api);
                     Check(!result.Problems.Concat(result.Warnings).Any(p => p.Wire == wire) && (result.Problems.Count == 0 || e.Kind is "flow.for_each" or "list.at" or "list.add" or "list.remove" or "list.has" or "list.count" or "flow.break"),

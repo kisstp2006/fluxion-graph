@@ -82,7 +82,8 @@ sealed partial class FunctionCompiler
         // What feeds this was told already, and so are types the engine does not have.
         if (v.Type == Module.Unknown || to == Module.Unknown) return Alloc(to);
         Sc b = Class(to);
-        if (Class(v.Type) == Sc.None || b == Sc.None) throw Error($"a {v.Type.Name} cannot go where a {to.Name} is wanted");
+        // A handle is a number in the VM, but none to a graph.
+        if (Class(v.Type) == Sc.None || b == Sc.None || cat.IsHandle(v.Type.Name) || cat.IsHandle(to.Name)) throw Error($"a {v.Type.Name} cannot go where a {to.Name} is wanted");
         // Little-endian: the low bytes, which a smaller or as large a whole number keeps, are where the number is.
         if (v.Type.IsWhole && to.IsWhole && to.Size <= v.Type.Size) return v with { Type = to };
         v = Worked(v);
@@ -127,7 +128,8 @@ sealed partial class FunctionCompiler
     /// (or its pin's). What is wrong with it is told here, at the pin, and the node's other inputs go on.</summary>
     Val Input(Node n, string pin, TypeInfo? want, JsonNode? unset = null)
     {
-        var wire = nodes.Into(n.Id, pin);
+        var wire = cat.WireInto(f, n, pin);
+        int before = code.Count;
         try
         {
             if (wire is { } l)
@@ -136,7 +138,7 @@ sealed partial class FunctionCompiler
                 var v = Value(l.From);
                 return Given(n, pin, want == null ? v : Cast(v, want));
             }
-            var t = want ?? (cat.FindPin(f, n, pin, false)?.Type is { Length: > 0 } pt ? Type(pt) : Type(api.Float));
+            var t = want ?? (cat.FindPin(f, n, pin, false, false)?.Type is { Length: > 0 } pt ? Type(pt) : Type(api.Float));
             return t == Module.Unknown ? Broken() : Given(n, pin, Constant(t, n.Values.GetValueOrDefault(pin) ?? unset ?? cat.Socket(n, pin, false)?.Default));
         }
         catch (CompileError e)
@@ -144,6 +146,35 @@ sealed partial class FunctionCompiler
             Tell(e.Node, e.Words, pin, wire, wire != null ? Repair.TakeOffWire : n.Values.ContainsKey(pin) ? Repair.PutBackValue : Repair.None);
             return Broken(want);
         }
+        finally
+        {
+            // Those of a value's own inputs are counted with whose they are.
+            if (n == running && code.Count - before is var words)
+            {
+                wordsOfValues += words;
+                if (words > mostWords) (mostWords, mostWordsAt) = (words, n.Id);
+            }
+        }
+    }
+
+    /// <summary>The values that are worked out once for all who read them, by where they are kept.</summary>
+    readonly Dictionary<End, Val> kept = [];
+
+    void KeepValues(IReadOnlyList<Node> values)
+    {
+        foreach (var n in values)
+            foreach (var p in cat.Pins(f, n))
+            {
+                var output = new End(n.Id, p.Name);
+                if (!p.Output || !nodes.Leaving(n.Id).Any(l => l.From == output)) continue;
+                // The node this is written at may be written out more than once: each time anew, to the same place.
+                bool hasPlace = kept.Remove(output, out var place);
+                WorkOutBefore(output);
+                var v = Value(output);
+                if (!hasPlace) place = Alloc(v.Type);
+                Move(place, v);
+                kept[output] = place;
+            }
     }
 
     /// <summary>One for all: while an output is worked out, others are, on top of what is left of it.</summary>
@@ -159,7 +190,7 @@ sealed partial class FunctionCompiler
         while (open.Count > bottom)
         {
             var at = open.Pop();
-            if (nodes.Node(at.Output.Node) is not { } n || n.Kind == "local.get" || !cat.IsPure(n) || memo.ContainsKey(at.Output) || flow!.IsInRing(n)) continue;
+            if (nodes.Node(at.Output.Node) is not { } n || n.Kind == "local.get" || !cat.IsPure(f, n) || memo.ContainsKey(at.Output) || kept.ContainsKey(at.Output) || flow!.IsInRing(n)) continue;
             if (at.Ready) Value(at.Output);
             else
             {
@@ -173,7 +204,7 @@ sealed partial class FunctionCompiler
     Val Value(End e)
     {
         var n = nodes.Node(e.Node) ?? throw Error($"a wire from node {e.Node}, which is gone");
-        if (memo.TryGetValue(e, out var known)) return known;
+        if (memo.TryGetValue(e, out var known) || kept.TryGetValue(e, out known)) return known;
         if (outputs.TryGetValue(e, out var given)) return given;
         if (Fault(n) is { } fault)
         {
@@ -181,7 +212,7 @@ sealed partial class FunctionCompiler
             return Broken();
         }
         if (n.Kind == "entry" && unknownStart || flow!.IsInRing(n)) return Broken();
-        if (cat.FindPin(f, n, e.Pin, true) is not { } pin) throw Error($"a wire from \"{e.Pin}\", which node {n.Id} does not have");
+        if ((cat.FindPin(f, n, e.Pin, true, false) ?? cat.FindPin(f, n, e.Pin, true)) is not { } pin) throw Error($"a wire from \"{e.Pin}\", which node {n.Id} does not have");
         if (pin.Exec) throw Error($"a wire from \"{e.Pin}\", which is where node {n.Id} runs on and no value");
         if (n.Kind == "local.get")
         {
@@ -189,7 +220,7 @@ sealed partial class FunctionCompiler
             return Local(n);
         }
         // Read on a way its node is not on: a zero, set when a call starts.
-        if (!cat.IsPure(n)) return Output(n, e.Pin, Type(pin.Type));
+        if (!cat.IsPure(f, n)) return Output(n, e.Pin, Type(pin.Type));
 
         uint saved = node;
         node = n.Id;
@@ -236,12 +267,12 @@ sealed partial class FunctionCompiler
                 var (v, t) = (Input(n, "a", null), Type(n.Type));
                 return t.Kind == TypeKind.String ? TextOf(v, null) : Cast(v, t);
             }
-            case "reroute": return nodes.Into(n.Id, "in") != null ? Input(n, "in", null) : throw Error($"a reroute nothing feeds");
+            case "reroute": return cat.WireInto(f, n, "in") != null ? Input(n, "in", null) : throw Error($"a reroute nothing feeds");
             case "make":
             {
                 var t = Type(n.Type);
                 if (t.Kind != TypeKind.Record) throw Error($"{t.Name} has no fields to make it of");
-                if (t.Fields.All(fl => nodes.Into(n.Id, fl.Name) == null))
+                if (t.Fields.All(fl => cat.WireInto(f, n, fl.Name) == null))
                     return Constant(t, new JsonObject(t.Fields.Select(fl => KeyValuePair.Create(fl.Name, n.Values.GetValueOrDefault(fl.Name)?.DeepClone()))));
                 var d = Alloc(t);
                 // What lies between its fields, and in those a graph does not see, is zero.
@@ -289,7 +320,8 @@ sealed partial class FunctionCompiler
             case "text.join":
                 return Joined(Catalog.PatternOf(n).Select(piece =>
                     piece.Name.Length == 0 ? Constant(TextType(), piece.Text) :
-                    nodes.Into(n.Id, piece.Name) != null ? TextOf(Input(n, piece.Name, null), piece.Digits) : Input(n, piece.Name, TextType())).ToList());
+                    cat.WireInto(f, n, piece.Name) != null ? TextOf(Input(n, piece.Name, null), piece.Digits) :
+                    cat.IsSetting(n, piece.Name) ? Constant(TextType(), "") : Input(n, piece.Name, TextType())).ToList());
         }
         var row = cat.Nodes.Find(n.Kind)!;
         if (row.Formula != null) return Formulated(n, row);
@@ -313,11 +345,11 @@ sealed partial class FunctionCompiler
     {
         var handle = Type(api.Handle);
         if (handle.Size != 8) throw Error($"a handle that is not 8 bytes");
-        return nodes.Into(n.Id, Catalog.Of) != null ? Input(n, Catalog.Of, handle) : ImageFormat.None;
+        return cat.WireInto(f, n, Catalog.Of) != null ? Input(n, Catalog.Of, handle) : ImageFormat.None;
     }
 
     /// <summary>The same as a value, for a call.</summary>
-    Val ThingOf(Node n) => nodes.Into(n.Id, Catalog.Of) != null ? Input(n, Catalog.Of, Type(api.Handle)) : Given(n, Catalog.Of, Self());
+    Val ThingOf(Node n) => cat.WireInto(f, n, Catalog.Of) != null ? Input(n, Catalog.Of, Type(api.Handle)) : Given(n, Catalog.Of, Self());
 
     uint Import(ComponentField field) => m.Import(ImportKind.Field, field.Component.Name, field.Path + ":" + field.Type);
     uint ImportComponent(Node n) => m.Import(ImportKind.Component, api.Component(n.Member)!.Name, "");
@@ -330,7 +362,8 @@ sealed partial class FunctionCompiler
         // A parameter left unset is given the default the API or the graph's function describes.
         var args = ps.Select(p => IsOwnThing(n, p.Name) ? Given(n, p.Name, Self()) : Input(n, p.Name, Type(p.Type), p.Default)).ToList();
         Val? r = null;
-        if (res.Length > 0) r = cat.IsPure(n) ? Alloc(Type(res)) : Output(n, "value", Type(res));
+        bool runs = !cat.IsPure(f, n);
+        if (res.Length > 0) r = runs ? Output(n, "value", Type(res)) : Alloc(Type(res));
         if (r is { } to)
             for (int i = 0; i < args.Count; i++)
                 if (Overlap(args[i], to))
@@ -340,7 +373,6 @@ sealed partial class FunctionCompiler
                     Move(copy, args[i]);
                     args[i] = copy;
                 }
-        bool runs = !cat.IsPure(n);
         if (runs) Ran(n);
         if (n.Kind == "graph.call") CallTo(Graph.Op.CallG, (uint)cat.File.Functions.FindIndex(g => g.Name == n.Member), args, r);
         else CallEngine(api.Function(n.Member)!, args, r);
@@ -349,7 +381,7 @@ sealed partial class FunctionCompiler
     }
 
     /// <summary>Whether a method is told of no thing, neither by a wire nor by a value: it is of the one the graph is on.</summary>
-    bool IsOwnThing(Node n, string pin) => pin == Catalog.OfMethod && nodes.Into(n.Id, pin) == null && !n.Values.ContainsKey(pin) && cat.IsSelfUnlessWired(n, pin);
+    bool IsOwnThing(Node n, string pin) => pin == Catalog.OfMethod && cat.WireInto(f, n, pin) == null && !n.Values.ContainsKey(pin) && cat.IsSelfUnlessWired(n, pin);
 
     static bool Overlap(Val a, Val b) =>
         a.Slot.Const == b.Slot.Const && a.Slot.Offset < b.Slot.Offset + b.Type.Size && b.Slot.Offset < a.Slot.Offset + a.Type.Size;

@@ -53,6 +53,8 @@ public sealed record NodeSocket(string Name, SocketType Type)
     public SocketsFor Each { get; init; }
     /// <summary>A way that comes back to the node, which goes it again or leaves it: a loop's body.</summary>
     public bool Loops { get; init; }
+    /// <summary>A run that comes in by it goes no further: it starts the node over.</summary>
+    public bool Ends { get; init; }
     /// <summary>The thing the graph is on, unless something is wired to it.</summary>
     public bool IsSelf { get; init; }
     /// <summary>Not there when there is nothing it could be of: a call's result, for a function that gives nothing.</summary>
@@ -96,6 +98,8 @@ public sealed record NodeKind(string Kind)
     public IReadOnlyList<NodeSocket> In { get; init; } = [];
     public IReadOnlyList<NodeSocket> Out { get; init; } = [];
     public IReadOnlyList<NodeSetting> Settings { get; init; } = [];
+    /// <summary>Whether it is of use inside of a loop only.</summary>
+    public bool IsForLoops { get; init; }
     /// <summary>Whether a call may come to wait at it.</summary>
     public bool Waits { get; init; }
     /// <summary>Whether it runs; one that does not is worked out where its value is wanted.</summary>
@@ -130,7 +134,7 @@ public sealed record NodeKind(string Kind)
 
     static NodeKind Read(string kind, JsonElement row)
     {
-        Only(row, "kind", "title", "symbol", "group", "colour", "icon", "words", "common", "doc", "for", "of", "in", "out", "settings", "is", "writer", "waits");
+        Only(row, "kind", "title", "symbol", "group", "colour", "icon", "words", "common", "doc", "for", "of", "in", "out", "settings", "is", "writer", "waits", "in_loop");
         string group = GraphFile.Str(row, "group"), formula = GraphFile.Str(row, "is"), writer = GraphFile.Str(row, "writer"), colour = GraphFile.Str(row, "colour");
         if (group.Length == 0) group = "Other";
         if (formula.Length > 0 == writer.Length > 0) throw new FormatException("it is either a formula, \"is\", or code by a \"writer\"");
@@ -148,7 +152,7 @@ public sealed record NodeKind(string Kind)
         {
             Title = GraphFile.Str(row, "title"), Symbol = GraphFile.Str(row, "symbol"), Group = group, Colour = colour.Length > 0 ? colour : group,
             Icon = GraphFile.Str(row, "icon"), Words = GraphFile.Str(row, "words"), Common = Is(row, "common"), Doc = GraphFile.Str(row, "doc"),
-            For = Word<OfferedFor>(row, "for"), Of = of, In = inputs, Out = outputs, Waits = Is(row, "waits"), Runs = goesIn || goesOn, Writer = writer, Working = working,
+            For = Word<OfferedFor>(row, "for"), Of = of, In = inputs, Out = outputs, Waits = Is(row, "waits"), IsForLoops = Is(row, "in_loop"), Runs = goesIn || goesOn, Writer = writer, Working = working,
             Settings = [.. GraphFile.Items(row, "settings").Select(Setting)],
             Formula = formula.Length > 0 ? FormulaOf(formula, inputs, outputs) : null,
         };
@@ -174,17 +178,18 @@ public sealed record NodeKind(string Kind)
         var all = new List<NodeSocket>();
         foreach (var e in GraphFile.Items(row, side))
         {
-            Only(e, "name", "type", "title", "each", "loops", "self", "optional", "default", "doc");
+            Only(e, "name", "type", "title", "each", "loops", "ends", "self", "optional", "default", "doc");
             string type = GraphFile.Str(e, "type"), name = GraphFile.Str(e, "name");
             var each = e.TryGetProperty("each", out _) ? Word<SocketsFor>(e, "each") : SocketsFor.Itself;
             if (name.Length > 0 == (each != SocketsFor.Itself)) throw new FormatException("a socket has a name, or is there for \"each\" of something");
             if (name.Length > 0 && all.Exists(s => s.Name == name)) throw new FormatException($"two sockets called {name}");
+            if (Is(e, "ends") && (side != "in" || type != "run")) throw new FormatException($"{name} \"ends\" a run, but none comes in by it");
             bool isKnown = Types.TryGetValue(type, out var known);
             var socket = new NodeSocket(name, isKnown ? known : SocketType.Named);
             all.Add(socket with
             {
                 Title = GraphFile.Str(e, "title") is { Length: > 0 } title ? title : socket.Title,
-                TypeName = isKnown ? "" : type, Each = each, Loops = Is(e, "loops"), IsSelf = Is(e, "self"), IsOptional = Is(e, "optional"), Doc = GraphFile.Str(e, "doc"),
+                TypeName = isKnown ? "" : type, Each = each, Loops = Is(e, "loops"), Ends = Is(e, "ends"), IsSelf = Is(e, "self"), IsOptional = Is(e, "optional"), Doc = GraphFile.Str(e, "doc"),
                 Default = e.TryGetProperty("default", out var set) ? JsonNode.Parse(set.GetRawText()) : null,
             });
         }

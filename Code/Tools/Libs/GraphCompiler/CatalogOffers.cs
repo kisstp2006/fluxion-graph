@@ -59,9 +59,13 @@ public sealed partial class Catalog
     /// <summary>Everything the palette offers in a function.</summary>
     public IEnumerable<Entry> Entries(Function f)
     {
+        bool hasLoops = f.Nodes.Exists(n => Nodes.Find(n.Kind) is { } row && IsLoop(row));
         foreach (var (rows, known) in Api.OffersOf(Nodes, FindOffers))
-            foreach (var e in known ?? Offered(f, rows)) yield return e;
+            if (hasLoops || !rows[0].IsForLoops)
+                foreach (var e in known ?? Offered(f, rows)) yield return e;
     }
+
+    static bool IsLoop(NodeKind row) => row.Out.Any(s => s.Loops);
 
     /// <summary>The rows in groups, and what is offered of each group that is the same in every graph.</summary>
     List<OfferedRows> FindOffers()
@@ -143,10 +147,25 @@ public sealed partial class Catalog
     /// All of them where the node or its socket is not there.</summary>
     public List<Entry> Entries(Function f, End wire, bool fromOutput)
     {
+        // Hundreds are gone through, and the same is asked of the function for many of them.
+        if (IndexOf(f) == null)
+        {
+            var before = (indexed, index);
+            Index(f);
+            try { return Entries(f, wire, fromOutput); }
+            finally { (indexed, index) = before; }
+        }
         if (NodeIn(f, wire.Node) is not { } n || FindPin(f, n, wire.Pin, fromOutput) is not { } pin) return [.. Entries(f)];
         var ends = new List<Entry>();
+        var known = new Dictionary<string, Suits?>();
+        Suits? Taken(string type) => known.TryGetValue(type, out var suits) ? suits : known[type] = Taking(f, n, pin.Name, type);
+        bool? isInLoop = null;
         foreach (var e in Entries(f))
-            if (Ending(f, e, n, pin) is { } end) ends.Add(end);
+        {
+            var row = Nodes.Find(e.Kind)!;
+            if (row.IsForLoops && !(isInLoop ??= pin is { Exec: true, Output: true } && IsInLoop(f, n, pin.Name))) continue;
+            if ((pin.Exec ? AlongRun(f, e, pin) : pin.Output ? Receiving(f, e, row, pin.Type) : Giving(f, e, row, pin.Type, Taken)) is { } end) ends.Add(end);
+        }
         // In the palette's order where nothing else tells them apart.
         return [.. ends.OrderBy(e => e.Suits).ThenBy(Place)];
 
@@ -162,62 +181,108 @@ public sealed partial class Catalog
         };
     }
 
-    /// <summary>An entry as the other end of a wire from a pin of <paramref name="n"/>, if it has a socket for it.</summary>
-    Entry? Ending(Function f, Entry e, Node n, Pin pin)
+    /// <summary>An entry as a node, with a number none has: what is wired to it is nothing.</summary>
+    static Node Unwired(Entry e) => new() { Id = uint.MaxValue, Kind = e.Kind, Member = e.Member, Type = e.Type };
+
+    IEnumerable<(string Name, string Type)> SocketsLike(Function f, Node n, NodeSocket s) => s.Each != SocketsFor.Itself ? SocketsOf(f, n, s) : [(s.Name, TypeOf(f, n, s))];
+
+    /// <summary>An entry the run goes on to from an output, or comes from to an input, if it has a socket for that.</summary>
+    Entry? AlongRun(Function f, Entry e, Pin pin)
     {
-        // A number no node has: what is wired to it is nothing.
-        var other = new Node { Id = uint.MaxValue, Kind = e.Kind, Member = e.Member, Type = e.Type };
-        var row = Nodes.Find(e.Kind)!;
-        if (pin.Exec)
-        {
-            var runs = FindPins(f, other).Where(p => p.Exec && p.Output != pin.Output).Select(p => p.Name).ToList();
-            return runs.Count == 0 ? null : e with { Pin = runs.Contains("then") ? "then" : runs[0] };
-        }
-        if (row.For == OfferedFor.Conversions && pin.Output && pin.Type.Length > 0 && !Becomes(pin.Type, e.Type)) return null;
+        var runs = FindPins(f, Unwired(e)).Where(p => p.Exec && p.Output != pin.Output).Select(p => p.Name).ToList();
+        return runs.Count == 0 ? null : e with { Pin = runs.Contains("then") ? "then" : runs[0] };
+    }
+
+    /// <summary>An entry with the input of it that a value of this type goes to best, if it has one; "" for a value of which nothing
+    /// says the type yet.</summary>
+    Entry? Receiving(Function f, Entry e, NodeKind row, string given)
+    {
+        if (row.For == OfferedFor.Conversions && given.Length > 0 && !Becomes(given, e.Type)) return null;
+        var other = Unwired(e);
         Entry? best = null;
-        foreach (var s in pin.Output ? row.In : row.Out)
+        foreach (var s in row.In)
         {
             if (s.Type == SocketType.Run) continue;
-            foreach (var (name, type) in s.Each != SocketsFor.Itself ? SocketsOf(f, other, s) : [(s.Name, TypeOf(f, other, s))])
+            foreach (var (name, type) in SocketsLike(f, other, s))
             {
                 if (s.IsOptional && type.Length == 0) continue;
-                if (SuitsBetween(pin, n, row, s, type, out string made) is not { } suits || best is { } b && b.Suits <= suits) continue;
+                if (SuitsInput(row, s, type, given, out string made) is not { } suits || best is { } b && b.Suits <= suits) continue;
                 best = e with { Pin = name, Suits = suits, Type = made.Length > 0 ? made : e.Type };
             }
         }
         return best;
     }
 
-    /// <summary>How well a socket goes with a pin, null for not at all, and the type its node must be set to for it.</summary>
-    Suits? SuitsBetween(Pin pin, Node n, NodeKind row, NodeSocket s, string type, out string made)
+    /// <summary>How well a value goes into an input of a node that has no wires yet, null for not at all, and the type the node must
+    /// be set to for it.</summary>
+    Suits? SuitsInput(NodeKind row, NodeSocket s, string type, string given, out string made)
     {
         made = "";
-        string wanted = pin.Type;
-        // An input that works in what is wired to it, and has nothing yet, takes what its node does.
-        var open = !pin.Output && n.Type.Length == 0 && Socket(n, pin.Name, false) is { Type: SocketType.Working } ? Nodes.Find(n.Kind) : null;
-        if (wanted.Length == 0 && open == null) return Suits.Anyhow;
+        if (given.Length == 0) return Suits.Anyhow;
         switch (s.Each == SocketsFor.Itself ? s.Type : SocketType.Named)
         {
             case SocketType.Working:
-                if (wanted.Length == 0) return Suits.Anyhow;
-                if (Takes(row, wanted) && (!IsHandle(wanted) || row.Of.Any(of => of is "thing" or "list" or "any")))
-                {
-                    // The type comes to it by the wire where that brings one; where the wire takes it, it is set.
-                    if (!pin.Output && type != wanted) made = wanted;
-                    return row.Of.Contains("any") ? Suits.Anyhow : Suits.Well;
-                }
-                if (!Takes(row, type) || !Fits(wanted, type)) return null;
+                // The type comes to it by the wire.
+                if (Takes(row, given)) return row.Of.Contains("any") ? Suits.Anyhow : Suits.Well;
+                if (!Takes(row, type) || !Fits(given, type)) return null;
                 // A number becomes what a node of numbers works in by itself; for all else that is to be set.
-                if (!row.Of.Any(of => of is "float" or "number") || !IsNumber(Api.Type(wanted)!)) made = type;
+                if (!row.Of.Any(of => of is "float" or "number") || !IsNumber(Api.Type(given)!)) made = type;
                 return Suits.Converted;
             case SocketType.Item:
-                foreach (var list in Api.Lists.Values)
-                    if (list.Item == wanted) made = list.Type;
+                made = ListOf(given);
                 return made.Length > 0 ? Suits.Well : null;
         }
-        if (type.Length == 0) return Suits.Anyhow;
-        if (type == wanted || open != null && Takes(open, type)) return Suits.Well;
-        return wanted.Length > 0 && Fits(wanted, type) ? Suits.Converted : null;
+        return type.Length == 0 ? Suits.Anyhow : type == given ? Suits.Well : Fits(given, type) ? Suits.Converted : null;
+    }
+
+    /// <summary>The type of a list of these.</summary>
+    string ListOf(string item) => Api.Lists.Values.FirstOrDefault(list => list.Item == item)?.Type ?? "";
+
+    /// <summary>An entry with the output of it that goes best to an input, if it has one.</summary>
+    /// <param name="wanted">The type the input has now.</param>
+    /// <param name="taken">How well a value of a type goes there.</param>
+    Entry? Giving(Function f, Entry e, NodeKind row, string wanted, Func<string, Suits?> taken)
+    {
+        var other = Unwired(e);
+        Entry? best = null;
+        foreach (var s in row.Out)
+        {
+            if (s.Type == SocketType.Run) continue;
+            foreach (var (name, own) in SocketsLike(f, other, s))
+            {
+                if (s.IsOptional && own.Length == 0) continue;
+                // One that works in many types, or in lists of them, is set to what is wanted.
+                var each = s.Each == SocketsFor.Itself ? s.Type : SocketType.Named;
+                string made = wanted.Length == 0 ? "" : each == SocketType.Working && Takes(row, wanted) ? wanted : each == SocketType.Item ? ListOf(wanted) : "";
+                string type = made.Length > 0 ? wanted : own;
+                if (each == SocketType.Item && wanted.Length > 0 && made.Length == 0) continue;
+                if ((type.Length == 0 ? Suits.Anyhow : taken(type)) is not { } suits) continue;
+                if (each == SocketType.Working && row.Of.Contains("any")) suits = Suits.Anyhow;
+                if (best is { } b && b.Suits <= suits) continue;
+                best = e with { Pin = name, Suits = suits, Type = made.Length > 0 && type != own ? made : e.Type };
+            }
+        }
+        return best;
+    }
+
+    /// <summary>Whether the run is inside of a loop on every way it comes to where it leaves a node by this output.</summary>
+    bool IsInLoop(Function f, Node n, string pin)
+    {
+        var seen = new HashSet<(Node, bool)>();
+        var open = new Stack<(Node Node, bool IsInside)>();
+        var led = f.Links.Where(l => ComesFromRun(f, l)).Select(l => l.To.Node).ToHashSet();
+        foreach (var first in f.Nodes)
+            if (!led.Contains(first.Id)) open.Push((first, false));
+        while (open.TryPop(out var at))
+        {
+            if (!seen.Add(at)) continue;
+            foreach (var p in Pins(f, at.Node))
+                if (p is { Exec: true, Output: true } && WireFrom(f, at.Node, p.Name) is { } l && NodeIn(f, l.To.Node) is { } next && !StartsOver(next, l.To.Pin))
+                    open.Push((next, at.IsInside || IsBody(at.Node, p.Name)));
+        }
+        return IsBody(n, pin) || seen.Contains((n, true)) && !seen.Contains((n, false));
+
+        bool IsBody(Node loop, string output) => Socket(loop, output, true) is { Loops: true };
     }
 
     /// <summary>How well a wire goes from an output to an input, both of nodes that are there, beside the wires that come to the
@@ -227,27 +292,38 @@ public sealed partial class Catalog
         if (NodeIn(f, from.Node) is not { } giver || NodeIn(f, to.Node) is not { } taker) return null;
         if (FindPin(f, giver, from.Pin, true) is not { } leaves || FindPin(f, taker, to.Pin, false) is not { } enters || leaves.Exec != enters.Exec) return null;
         if (leaves.Exec) return Suits.Well;
-        if (leaves.Type.Length == 0) return Suits.Anyhow;
-        var row = Nodes.Find(taker.Kind)!;
-        if (taker.Type.Length == 0 && row.Working.Any(s => s.Name == to.Pin))
+        return leaves.Type.Length == 0 ? Suits.Anyhow : Taking(f, taker, to.Pin, leaves.Type);
+    }
+
+    /// <summary>How well a value of a type goes to an input of a node that is there; null for not at all, by itself or since with it
+    /// the node would work in a type that others wired to it do not go with.</summary>
+    Suits? Taking(Function f, Node taker, string pin, string given)
+    {
+        if (Nodes.Find(taker.Kind) is not { } row) return null;
+        string TypeAt(Function of, string input) => FindPin(of, taker, input, false, false)?.Type ?? "";
+        string enters = TypeAt(f, pin);
+        if (taker.Type.Length == 0 && row.Working.Any(s => s.Name == pin))
         {
             // What it works in may be another with this wire: the node by itself is asked, with values of the types that come to it.
             var alone = new Function { Nodes = [taker] };
+            var others = new List<(string Pin, string Given)>();
             uint next = 0;
-            foreach (var socket in row.Working)
+            foreach (var p in Pins(f, taker))
             {
-                string type = socket.Name == to.Pin ? leaves.Type : Into(f, to.Node, socket.Name) is { } wire ? OutputType(f, wire.From) : "";
+                if (p.Output || p.Exec) continue;
+                string type = p.Name == pin ? given : WireInto(f, taker, p.Name) is { } wire ? OutputType(f, wire.From) : "";
                 if (type.Length == 0) continue;
+                if (p.Name != pin) others.Add((p.Name, type));
                 if (++next == taker.Id) next++;
                 alone.Nodes.Add(new() { Id = next, Kind = "literal", Type = type });
-                alone.Links.Add(new(new(next, "value"), new(taker.Id, socket.Name)));
+                alone.Links.Add(new(new(next, "value"), new(taker.Id, p.Name)));
             }
             string works = WorkingType(alone, taker);
             if (works.Length > 0 && !Takes(row, works)) return null;
-            enters = FindPin(alone, taker, to.Pin, false) ?? enters;
+            if (others.Any(other => Fits(other.Given, TypeAt(f, other.Pin)) && !Fits(other.Given, TypeAt(alone, other.Pin)))) return null;
+            enters = TypeAt(alone, pin);
         }
-        if (enters.Type.Length == 0) return Suits.Anyhow;
-        return leaves.Type == enters.Type ? Suits.Well : Fits(leaves.Type, enters.Type) ? Suits.Converted : null;
+        return enters.Length == 0 ? Suits.Anyhow : given == enters ? Suits.Well : Fits(given, enters) ? Suits.Converted : null;
     }
 
     /// <summary>The node that makes a value of one type into one of another, to be put between two that do not go together; null

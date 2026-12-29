@@ -55,7 +55,7 @@ static class FlowWriters
             if (code.Entered == "reset")
             {
                 code.Keep("next", code.Constant(whole, 0));
-                yield return "";
+                yield return NodeWay.End;
                 yield break;
             }
             var number = code.Kept("next", whole);
@@ -86,7 +86,7 @@ static class FlowWriters
             if (code.Entered == "reset")
             {
                 code.Keep("done", code.Constant(yesOrNo, false));
-                yield return "";
+                yield return NodeWay.End;
                 yield break;
             }
             var again = new NodeLabel();
@@ -112,7 +112,7 @@ static class FlowWriters
             {
                 code.Began();
                 code.Keep("next", code.Constant(time, LongAgo));
-                yield return "";
+                yield return NodeWay.End;
                 yield break;
             }
             var seconds = code.Input("seconds");

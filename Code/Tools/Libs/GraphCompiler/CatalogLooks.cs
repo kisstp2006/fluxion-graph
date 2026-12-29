@@ -161,7 +161,7 @@ public sealed partial class Catalog
         {
             Member = row.For == OfferedFor.Itself ? "" : member, Type = type, Symbol = row.Symbol, Group = GroupOf(row, n.Member), Family = row.Colour.ToLowerInvariant(),
             Icon = mark.Icon.Length > 0 ? mark.Icon : row.Icon, Words = $"{row.Words} {mark.Words}".Trim(), Doc = DocOf(f, row, n.Member), Common = mark.Common || row.Common,
-            Runs = !IsPure(row, n), Origin = OriginOf(row, n.Member), Settings = row.Settings,
+            Runs = !IsPure(f, row, n), Origin = OriginOf(row, n.Member), Settings = row.Settings,
             Inputs = SocketsOf(f, n, row, mark, false), Outputs = SocketsOf(f, n, row, mark, true),
         };
         return n.Kind == "entry" ? OfStart(f, look) : look;
@@ -196,7 +196,7 @@ public sealed partial class Catalog
     List<SocketLook> SocketsOf(Function f, Node n, NodeKind row, NodeMark mark, bool output)
     {
         var looks = new List<SocketLook>();
-        bool isPure = IsPure(row, n);
+        bool isPure = IsPure(f, row, n);
         foreach (var s in output ? row.Out : row.In)
         {
             bool isRun = s.Type == SocketType.Run;
@@ -224,7 +224,7 @@ public sealed partial class Catalog
         bool isSelf = IsSelfUnlessWired(n, name);
         return look with
         {
-            IsSelf = isSelf, CanBeSet = takesText || !isSelf && t != null && type != Api.Handle && Api.List(type) == null && CanBeWritten(t),
+            IsSelf = isSelf, CanBeSet = !IsSetting(n, name) && (takesText || !isSelf && t != null && type != Api.Handle && Api.List(type) == null && CanBeWritten(t)),
             Default = DescribedDefault(n, name) ?? DefaultValue(t), Choices = t?.Kind == TypeKind.Enum ? [.. t.Members.Select(m => m.Name)] : [],
         };
     }
@@ -241,6 +241,7 @@ public sealed partial class Catalog
     string TitleOf(Function f, Node n, NodeSocket s, string name, int place) => s.Each switch
     {
         SocketsFor.Ways => place.ToString(),
+        SocketsFor.Cases when name.Length == 0 => "Nothing",
         SocketsFor.Cases => Api.Type(WorkingType(f, n))?.Kind == TypeKind.Enum ? InWords(name) : name,
         SocketsFor.Names => name,
         // The graph's own are called what a person called them.

@@ -106,7 +106,7 @@ sealed unsafe class World : IDisposable
         api.AddFunction(new("load", &Load, text, [i32], ["id"], flags: ApiDescription.TakesTimeFlag));
         api.AddFunction(new("rest", &Rest, default, [], flags: ApiDescription.TakesTimeFlag));
         api.AddFunction(new("turn", &Turn, point, [point], ["point"]));
-        api.AddFunction(new("send_hit", &SendHit, default, [types.Of<ulong>(), f32], ["to", "payload"]));
+        api.AddFunction(new("send_hit", &SendHit, default, [types.Find("fx_scripting_handle"), f32], ["to", "payload"]));
         api.AddClass("Night", types.Record<Night>("Night"), methods:
         [
             new("get_power", &GetPower, f32, [], flags: ApiDescription.PureFlag), new("set_power", &SetPower, default, [f32], ["value"]),
@@ -146,17 +146,30 @@ sealed unsafe class World : IDisposable
         Events = events = new(api);
         Host = new(api, events);
         Vm = ticked = new(Host, "graph", [GraphFile.Extension], budget: Budget);
-        Api = ApiDescription.Parse(Marked(api.Describe()));
+        description = Marked(api.Describe());
+        Api = ApiDescription.Parse(description);
     }
+
+    readonly string description;
+
+    /// <summary>The description of this engine as another version of it would have it. Its graphs run here as long as what they call takes and gives the same.</summary>
+    public ApiDescription Described(Action<JsonNode> change)
+    {
+        var root = JsonNode.Parse(description)!;
+        change(root);
+        return ApiDescription.Parse(root.ToJsonString());
+    }
+
+    /// <summary>One of the things a description lists, by its name.</summary>
+    public static JsonNode Named(JsonNode root, string of, string name) => root[of]!.AsArray().First(e => e!["name"]!.GetValue<string>() == name)!;
 
     /// <summary>The description with what the engine adds to it.</summary>
     static string Marked(string description)
     {
         var root = JsonNode.Parse(description)!;
         root["lists"] = JsonNode.Parse("""[ { "type": "floats", "item": "float", "title": "list of numbers" } ]""");
-        JsonNode Named(string of, string name) => root[of]!.AsArray().First(e => e!["name"]!.GetValue<string>() == name)!;
-        Named("events", "hit")["send"] = "send_hit";
-        var night = Named("classes", "Night");
+        Named(root, "events", "hit")["send"] = "send_hit";
+        var night = Named(root, "classes", "Night");
         night["script"] = true;
         night["former"] = new JsonArray("Dusk");
         night["fields"] = JsonNode.Parse("""[ { "name": "power", "type": "float", "doc": "How loud.", "former": ["force"] }, { "name": "size", "type": "float", "doc": "" }, { "name": "gone", "type": "float" } ]""");
