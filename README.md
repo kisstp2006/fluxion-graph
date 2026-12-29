@@ -444,8 +444,8 @@ belonged to its instance and a clock; in turns, that made it 1.3 to 1.6 times as
 long.
 
 Timed while other programs kept the computer busy, when an engine function
-called in a loop took 19 to 23 ns, turn and all: a component's field read took 22
-to 30 ns, set 21 to 27 ns, and a property read 28 to 44 ns. A function of three
+called in a loop took 25 ns at best, turn and all, and a turn alone 7 to 9: a component's
+field read took 12 to 15 ns, set 15 to 16 ns, and a property read 33 to 41 ns. A function of three
 instructions took 47 to 48 ns without marks, and 44 to 55 ns with the seven the
 compiler gives it, whether nobody watches or another instance is watched: no
 more than the noise. Watched itself, it took 365 to 445 ns, near 50 ns for each

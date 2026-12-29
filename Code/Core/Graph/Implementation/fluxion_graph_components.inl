@@ -29,6 +29,16 @@ static FX_ALWAYS_INLINE uint64_t thing_of(const fx_graph_instance *inst, const u
     return thing;
 }
 
+/* Whether the component is the one that a field was reached in last, on the same thing. */
+static FX_ALWAYS_INLINE bool is_found(const vm_stack *st, const component *c, uint64_t thing) {
+    return thing && st->thing == thing && st->found_as->context == c->context && st->found_as->ops.get == c->ops.get;
+}
+
+/* Where the field of a GETF or SETF is if it is at hand, to be copied and no more; else reach_field has to look. */
+static FX_ALWAYS_INLINE uint8_t *at_hand(const vm_stack *st, const component *c, uint64_t thing) {
+    return FX_LIKELY(c->plain && is_found(st, c, thing)) ? st->found + c->offset : NULL;
+}
+
 /* The GETF or SETF at ip; false if the call ends there. */
 static FX_NOINLINE bool reach_field(vm_stack *st, unit *u, const fx_graph_instance *inst, uint8_t *base, uint32_t fo, const uint32_t *ip) {
     const component *c = &u->components[ip[1]];
@@ -36,7 +46,7 @@ static FX_NOINLINE bool reach_field(vm_stack *st, unit *u, const fx_graph_instan
     uint8_t *frame = base + fo + sizeof(frame_head), *value = frame + ip[3];
     const uint64_t thing = thing_of(inst, frame, ip[2]);
     uint8_t *at = st->found;
-    if (!thing || st->thing != thing || st->found_as->context != c->context || st->found_as->ops.get != c->ops.get) {
+    if (!is_found(st, c, thing)) {
         st->thing = 0;
         at = thing ? c->ops.get(c->context, thing) : NULL;
         if (FX_UNLIKELY(!at)) return unreached(u, inst, base, fo, ip, thing);

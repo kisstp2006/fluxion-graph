@@ -308,12 +308,27 @@ dispatch:
         ip += 5;
         NEXT();
     }
-    CASE(GETF) CASE(SETF) {
-        STACK_FREE_FROM_HERE();
-        if (FX_UNLIKELY(!reach_field(st, u, inst, base, fo, ip))) goto ended;
+    CASE(GETF) {
+        const component *c = &u->components[ip[1]];
+        const uint8_t *at = at_hand(st, c, thing_of(inst, f, ip[2]));
+        if (FX_UNLIKELY(!at)) goto reach;
+        copy(AT(3), at, c->size);
         ip += 4;
         NEXT();
     }
+    CASE(SETF) {
+        const component *c = &u->components[ip[1]];
+        uint8_t *at = at_hand(st, c, thing_of(inst, f, ip[2]));
+        if (FX_UNLIKELY(!at)) goto reach;
+        copy(at, AT(3), c->size);
+        ip += 4;
+        NEXT();
+    }
+reach:
+    STACK_FREE_FROM_HERE();
+    if (FX_UNLIKELY(!reach_field(st, u, inst, base, fo, ip))) goto ended;
+    ip += 4;
+    NEXT();
     CASE(HASC) CASE(ADDC) CASE(DROPC) {
         CALLING_OUT();
         if (FX_UNLIKELY(!reach_component(u, inst, base, fo, ip))) goto ended;
