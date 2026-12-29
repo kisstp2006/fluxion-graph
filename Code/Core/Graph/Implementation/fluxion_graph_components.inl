@@ -39,9 +39,12 @@ static FX_NOINLINE bool reach_field(vm_stack *st, unit *u, const fx_graph_instan
         st->thing = 0;
         at = thing ? c->ops.get(c->context, thing) : NULL;
         if (FX_UNLIKELY(!at)) return unreached(u, base, fo, ip, thing);
-        st->found = at;
-        st->found_as = c;
-        st->thing = thing;
+        /* A property's own code runs next, which may move it. */
+        if (!c->property) {
+            st->found = at;
+            st->found_as = c;
+            st->thing = thing;
+        }
     }
 
     at += c->offset;
