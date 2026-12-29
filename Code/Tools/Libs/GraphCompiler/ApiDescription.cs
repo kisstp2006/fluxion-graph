@@ -248,7 +248,9 @@ public sealed class ApiDescription
         {
             // What a property gives is a value of its own: nothing is set within it, or read.
             if (field is { Property: true } || Type(type) is not { Kind: TypeKind.Record } record) return null;
-            field = record.Fields.Find(f => f.IsCalled(name)) ?? record.Properties.Find(f => f.IsCalled(name));
+            // What is called so now, before what was: a name may have gone from one to another.
+            field = record.Fields.Find(f => f.Name == name) ?? record.Properties.Find(f => f.Name == name) ??
+                    record.Fields.Find(f => f.IsCalled(name)) ?? record.Properties.Find(f => f.IsCalled(name));
             if (field == null) return null;
             names.Add(field.Name);
             type = field.Type;
@@ -269,7 +271,7 @@ public sealed class ApiDescription
         _ => true,
     };
 
-    bool KeepsText(TypeInfo t) =>
+    internal bool KeepsText(TypeInfo t) =>
         t.Kind == TypeKind.String || t.Kind == TypeKind.Array && KeepsText(Type(t.Item)!) || t.Kind == TypeKind.Record && t.Fields.Any(f => KeepsText(Type(f.Type)!));
 
     public static ApiDescription Parse(string json)
@@ -337,17 +339,13 @@ public sealed class ApiDescription
     {
         bool isScript = IsSet(e, "script");
         var own = new List<FunctionInfo>();
-        var called = NodeKind.Strings(e, "former").Prepend(name).ToList();
         foreach (var x in GraphFile.Items(e, "methods"))
         {
             var method = ReadFunction(x, Handle, name);
             own.Add(method);
             methods.TryAdd(method.Name, method);
-            // By each name the class had, with each the method had.
-            foreach (string owner in called)
-                foreach (string before in NodeKind.Strings(x, "former").Prepend(GraphFile.Str(x, "name")))
-                    if (owner + "." + before is var whole && whole != method.Name) formerFunctions[whole] = method.Name;
         }
+        FormerOf(formerFunctions, "methods");
         var fields = new List<ScriptField>();
         foreach (var x in GraphFile.Items(e, "fields"))
         {
@@ -361,13 +359,23 @@ public sealed class ApiDescription
             scriptFields[field.FullName] = field;
             hidden.Add(field.Getter);
             hidden.Add(field.Setter);
-            foreach (string owner in called)
-                foreach (string before in NodeKind.Strings(x, "former").Prepend(field.Name)) formerFields[owner + "." + before] = field.FullName;
         }
+        FormerOf(formerFields, "fields");
         Classes[name] = new(name, GraphFile.Str(e, "doc"), GraphFile.Str(e, "type"), GraphFile.Str(e, "base"), own)
         {
             IsScript = isScript, IsOfThings = isScript || IsSet(e, "of_things"), Fields = fields, Node = Mark(e),
         };
+
+        // By each name the class had, with each its members had: first those they have now, for a name may have gone from one to
+        // another.
+        void FormerOf(Dictionary<string, string> names, string members)
+        {
+            var called = NodeKind.Strings(e, "former").Prepend(name).ToList();
+            foreach (bool now in new[] { true, false })
+                foreach (var x in GraphFile.Items(e, members))
+                    foreach (string member in now ? [GraphFile.Str(x, "name")] : NodeKind.Strings(x, "former"))
+                        foreach (string owner in called) names.TryAdd(owner + "." + member, name + "." + GraphFile.Str(x, "name"));
+        }
     }
 
     static void Former(JsonElement e, Dictionary<string, string> names, string now)
