@@ -41,7 +41,7 @@ public enum SocketsFor
 }
 
 /// <summary>What the palette offers a node for each of.</summary>
-public enum OfferedFor { Itself, Nothing, Variables, Locals, Values, Conversions, Records, Functions, ScriptFields, ScriptFieldsToSet, Fields, FieldsToSet, Components, GraphFunctions, Sends, Events }
+public enum OfferedFor { Itself, Nothing, Variables, Locals, Values, Conversions, Records, Functions, ScriptFields, ScriptFieldsToSet, Fields, FieldsToSet, Components, GraphFunctions, Messages, Sends, Events }
 
 public sealed record NodeSocket(string Name, SocketType Type)
 {
@@ -191,7 +191,9 @@ public sealed record NodeKind(string Kind)
         return all;
     }
 
-    internal static List<string> Strings(JsonElement e, string name) => [.. GraphFile.Items(e, name).Select(x => x.GetString() ?? "")];
+    /// <summary>The texts of a list. None are one and the same list, so that records that hold it are the same.</summary>
+    internal static IReadOnlyList<string> Strings(JsonElement e, string name) =>
+        GraphFile.Items(e, name).Select(x => x.GetString() ?? "").ToArray() is { Length: > 0 } texts ? texts : [];
 
     internal static bool Is(JsonElement e, string name) => e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.True;
 

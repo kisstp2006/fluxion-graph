@@ -49,8 +49,8 @@ static class Numbered
     /// <summary>A new node with the next number and not any: what a test says of a node stays the same.</summary>
     public static Node Put(this Function f, string kind)
     {
-        var n = f.Add(kind);
-        n.Id = (uint)f.Nodes.Count;
+        var n = new Node { Id = (uint)f.Nodes.Count + 1, Kind = kind };
+        f.Nodes.Add(n);
         return n;
     }
 }

@@ -10,13 +10,19 @@ public static class GraphNames
     /// <summary>What a scene writes beside the values of each script.</summary>
     static readonly string[] OfScripts = ["type", "graph", "enabled"];
 
-    /// <summary>What is wrong with a name, whatever else has one; null for nothing.</summary>
+    /// <summary>What is wrong with a new name, whatever else has one; null for nothing.</summary>
     public static FormattableString? Fault(string name)
+    {
+        if (FaultIn(name) is { } fault) return fault;
+        if (OfScripts.Contains(name, Comparer)) return $"every script has something called {name} already";
+        return null;
+    }
+
+    static FormattableString? FaultIn(string name)
     {
         if (string.IsNullOrWhiteSpace(name)) return $"it has no name";
         // The dot parts a graph from its function where a connection names both.
         if (name.IndexOfAny(['.', '"']) >= 0) return $"{name} has a dot or a quote in it, which a name cannot have";
-        if (OfScripts.Contains(name, Comparer)) return $"every script has something called {name} already";
         return null;
     }
 
@@ -29,15 +35,15 @@ public static class GraphNames
     }
 
     /// <summary>What is wrong with the names of a graph. Where one breaks nothing yet it is a warning: a graph made before
-    /// these rules goes on.</summary>
+    /// these rules goes on. Of a variable that a scene has its own use for the engine warns, which knows what its scenes keep.</summary>
     internal static IEnumerable<Problem> Faults(GraphFile file)
     {
         foreach (var v in file.Variables)
-            if (Fault(v.Name) is { } fault) yield return Of("", $"variable {v.Name}: {fault}", v.Exported || v.Name.Length == 0);
+            if (FaultIn(v.Name) is { } fault) yield return Of("", $"variable {v.Name}: {fault}", string.IsNullOrWhiteSpace(v.Name));
         foreach (var f in file.Functions)
-            if (f.Kind == FunctionKind.Function && Fault(f.Name) is { } fault) yield return Of(f.Name, fault, f.Connectable || f.Name.Length == 0);
+            if (f.Kind == FunctionKind.Function && FaultIn(f.Name) is { } fault) yield return Of(f.Name, fault, f.Connectable || f.Name.Length == 0);
         foreach (var m in file.Messages)
-            if (Fault(m.Name) is { } fault) yield return Of("", $"message {m.Name}: {fault}", true);
+            if (FaultIn(m.Name) is { } fault) yield return Of("", $"message {m.Name}: {fault}", true);
         foreach (var p in Twice("variables", file.Variables.Select(v => v.Name))) yield return p;
         foreach (var p in Twice("functions", file.Functions.Select(f => f.Name))) yield return p;
         foreach (string name in file.Messages.Select(m => m.Name).GroupBy(name => name, Comparer).Where(g => g.Count() > 1).Select(g => g.Key))

@@ -48,6 +48,31 @@ sealed class Module(Catalog catalog, bool watched)
                 problems.Add(Problem.Of("", 0, $"variable {v.Name}: {e.Words}"));
             }
         }
+        foreach (var message in Catalog.File.Messages) LayMessage(message, problems);
+    }
+
+    /// <summary>The most values the VM passes at once.</summary>
+    public const int MostParams = 32;
+
+    void LayMessage(Message message, List<Problem> problems)
+    {
+        void Tell(FormattableString words) => problems.Add(Problem.Of("", 0, $"message {message.Name}: {words}"));
+        if (message.Params.Count > MostParams) Tell($"{message.Params.Count} values, more than the {MostParams} one can have");
+        foreach (var twice in message.Params.GroupBy(p => p.Name).Where(g => g.Count() > 1)) Tell($"two values called {twice.Key}");
+        var values = new List<ParamImage>();
+        foreach (var p in message.Params)
+        {
+            try { values.Add(Told(p)); }
+            catch (CompileError e) { Tell($"{p.Name}: {e.Words}"); }
+        }
+        Image.Messages.Add(new(message.Name, Signature(message.Params.Select(p => p.Type), ""), values));
+    }
+
+    /// <summary>A parameter as the image tells it to who gives it a value.</summary>
+    public ParamImage Told(Param p)
+    {
+        var t = Type(p.Type);
+        return new(p.Name, (uint)t.Size, p.Default == null ? null : Initial(t, p.Default));
     }
 
     int size, align = 1;
@@ -77,7 +102,7 @@ sealed class Module(Catalog catalog, bool watched)
         return variable;
     }
 
-    /// <summary>What a variable starts as. Its text is named where it goes, in the strings: the VM copies it for each instance.</summary>
+    /// <summary>What a variable starts as, or a parameter is. Its text is named where it goes, in the strings: the VM copies it for each instance.</summary>
     byte[] Initial(TypeInfo t, JsonNode value)
     {
         var texts = new List<(int At, string Text)>();

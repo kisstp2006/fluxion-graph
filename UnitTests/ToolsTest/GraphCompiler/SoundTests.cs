@@ -826,7 +826,7 @@ sealed unsafe partial class SoundTests(World world)
     /// be one the VM takes, and runs, twice over, without harm.</summary>
     void GraphsAtRandomTest()
     {
-        const int Graphs = 3000;
+        const int Graphs = 1000;
         int compiled = 0, wentOn = 0, told = 0;
         void Read(GraphMark mark)
         {

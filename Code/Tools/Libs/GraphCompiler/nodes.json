@@ -232,6 +232,8 @@
       "in": [ { "name": "in", "type": "run" }, { "name": "of", "type": "thing", "title": "From", "self": true } ], "out": [ { "name": "then", "type": "run" } ] },
     { "kind": "graph.call", "title": "{member}", "group": "This graph", "colour": "Call", "icon": "hierarchy", "words": "call function", "doc": "A function of this graph.", "for": "graph functions", "writer": "compiler",
       "in": [ { "name": "in", "type": "run" }, { "each": "parameters" } ], "out": [ { "name": "then", "type": "run" }, { "name": "value", "type": "result", "title": "Result", "optional": true } ] },
+    { "kind": "message.say", "title": "Say {member}", "group": "Messages", "colour": "Call", "icon": "speaker", "words": "message signal emit tell own", "doc": "A message of this graph: whoever is joined to it is told.", "for": "messages", "writer": "compiler",
+      "in": [ { "name": "in", "type": "run" }, { "each": "parameters" } ], "out": [ { "name": "then", "type": "run" } ] },
     { "kind": "send", "title": "Send {member}", "group": "Messages", "colour": "Call", "icon": "paperPlane", "words": "message tell event", "doc": "Tells one thing.", "for": "sends", "writer": "compiler",
       "in": [ { "name": "in", "type": "run" }, { "name": "of", "type": "thing", "title": "To", "self": true }, { "name": "payload", "type": "payload", "title": "With", "optional": true } ], "out": [ { "name": "then", "type": "run" } ] },
     { "kind": "event.emit", "title": "Tell all graphs {member}", "group": "Messages", "colour": "Call", "icon": "speaker", "words": "emit send raise signal event", "doc": "Every graph that waits for it or begins with it is told.", "for": "events", "writer": "compiler",

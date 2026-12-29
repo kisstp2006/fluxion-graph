@@ -142,8 +142,9 @@ sealed unsafe partial class SoundTests
         g.Functions.Add(new() { Name = "no.good", Connectable = true });
         foreach (var f in g.Functions) f.Put("entry");
         var result = GraphCompiler.Compile(g, world.Api);
-        Check(result.Problems.Count == 4 && new[] { "variable Graph", "two messages called Opened", "message x.y", "no.good" }.All(words => result.Problems.Any(p => p.Message.Contains(words) && !p.IsWarning)), Said(result));
-        Check(result.Warnings.Count == 4 && new[] { "variable type", "variable a.b", "speed, Speed", "do.it" }.All(words => result.Warnings.Any(p => p.Message.Contains(words) && p.IsWarning)), string.Join("; ", result.Warnings));
+        Check(result.Problems.Count == 3 && new[] { "two messages called Opened", "message x.y", "no.good" }.All(words => result.Problems.Any(p => p.Message.Contains(words) && !p.IsWarning)), Said(result));
+        // "type" and "Graph" are for the engine to warn of.
+        Check(result.Warnings.Count == 3 && new[] { "variable a.b", "speed, Speed", "do.it" }.All(words => result.Warnings.Any(p => p.Message.Contains(words) && p.IsWarning)), string.Join("; ", result.Warnings));
     }
 
     /// <summary>What a problem says can mend it does.</summary>
@@ -287,11 +288,11 @@ sealed unsafe partial class SoundTests
     }
 
     /// <summary>The id of a file is text in a graph's file, with a scheme before it or without, and its bytes in the code.</summary>
-    static void IdsOfFilesTest()
+    void IdsOfFilesTest()
     {
         var api = ApiDescription.Parse("""
-            { "handle": "ulong", "functions": [ { "name": "Sound.play", "params": [ { "name": "sound", "type": "FileId", "endings": ["wav", "ogg"] } ] } ], "hooks": [ { "name": "run" } ],
-              "types": [ { "name": "Uuid", "kind": "record", "size": 16, "alignment": 8, "fields": [ { "name": "A", "type": "ulong", "offset": 0 }, { "name": "B", "type": "ulong", "offset": 8 } ] },
+            { "handle": "thing", "functions": [ { "name": "Sound.play", "params": [ { "name": "sound", "type": "FileId", "endings": ["wav", "ogg"] } ] } ], "hooks": [ { "name": "run" } ],
+              "types": [ { "name": "thing", "kind": "int", "size": 8, "alignment": 8, "bits": 64 }, { "name": "ulong", "kind": "int", "size": 8, "alignment": 8, "bits": 64 }, { "name": "Uuid", "kind": "record", "size": 16, "alignment": 8, "fields": [ { "name": "A", "type": "ulong", "offset": 0 }, { "name": "B", "type": "ulong", "offset": 8 } ] },
                          { "name": "FileId", "kind": "record", "size": 16, "alignment": 8, "fields": [ { "name": "Uuid", "type": "Uuid", "offset": 0 } ] } ] }
             """);
         const string Id = "0197c0de-1234-7abc-8def-0123456789ab";
@@ -310,6 +311,44 @@ sealed unsafe partial class SoundTests
         foreach (string text in new[] { "uid://" + Id, Id }) Check(Made(text, out _).AsSpan().IndexOf(bytes) >= 0, text);
         Check(Made("", out _) != null && Made(null, out _) != null, "none");
         Check(Made("door.wav", out var wrong) == null && wrong.Problems is [{ Pin: "sound" } problem] && problem.Message.Contains("not a FileId"), "what is no id");
+    }
+
+    /// <summary>What the engine's description says of its fields and files: which are its own, what a handle is of, and a field's own
+    /// title.</summary>
+    void MarksOfTheEngineTest()
+    {
+        var api = ApiDescription.Parse("""
+            { "handle": "thing", "functions": [ { "name": "Pictures.Load", "params": [], "result": "thing", "result_kind": "Picture" }, { "name": "Pictures.Draw", "params": [ { "name": "picture", "type": "thing" } ] } ],
+              "types": [ { "name": "thing", "kind": "int", "size": 8, "alignment": 8, "bits": 64 }, { "name": "int", "kind": "int", "size": 4, "alignment": 4, "bits": 32, "signed": true },
+                         { "name": "Paint", "kind": "record", "size": 8, "alignment": 4, "fields": [ { "name": "Coats", "type": "int", "offset": 0 }, { "name": "Drips", "type": "int", "offset": 4, "hidden": true } ] } ],
+              "components": [ { "name": "Paint", "type": "Paint" } ],
+              "classes": [ { "name": "Shed.Door", "type": "Shed.Door", "script": true, "node": { "group": "Doors", "icon": "doorOpen" },
+                             "methods": [ { "name": "Open", "params": [] }, { "name": "get_Strength", "params": [], "result": "int" }, { "name": "get_Mood", "params": [], "result": "int" } ],
+                             "fields": [ { "name": "Strength", "type": "int", "node": { "title": "How strong" } }, { "name": "Mood", "type": "int", "node": { "icon": "heart" } } ] } ] }
+            """);
+        var g = Graph();
+        var f = Hook(g, out _);
+        var catalog = new Catalog(api, g);
+        Check(catalog.Look(f, Node(f, "call", "Pictures.Load")).Outputs.Single(s => s.Name == "value").Kind == "Picture", "what a function gives a handle of");
+        var entries = catalog.Entries(f).ToList();
+        Check(entries.Where(e => e.Kind == "component.get").Select(e => e.Title).SequenceEqual(["Paint coats"]), "none for what is the engine's own");
+        string scripts = string.Join(", ", entries.Where(e => e.Origin == NodeOrigin.Script).Select(e => $"{e.Title} ({e.Category}, {e.Icon})"));
+        Check(scripts == "Door.Open (Doors, doorOpen), How strong (Doors, doorOpen), Door.Mood (Doors, heart)", scripts);
+        var ends = catalog.Entries(f, new(Node(f, "self").Id, "value"), true).Select(e => e.Title).ToList();
+        Check(ends.IndexOf("Door.Open") is >= 0 and var own && own < ends.IndexOf("Draw") && ends.IndexOf("Paint coats") < ends.IndexOf("Draw"), "first what is of the thing: " + string.Join(", ", ends));
+    }
+
+    void NamesInWordsTest()
+    {
+        foreach (var (name, words) in new[]
+        {
+            ("PlayOneShot", "Play one shot"), ("play_one_shot", "Play one shot"), ("Sound.PlayOneShot", "Play one shot"), ("SetFPS", "Set FPS"), ("PathsAFrame", "Paths a frame"), ("OffsetX", "Offset X"),
+            ("JointA", "Joint A"), ("Ev100", "Ev 100"), ("AHand", "A hand"),
+        })
+            Check(Catalog.InWords(name) == words, $"{name}: {Catalog.InWords(name)}");
+        var api = ApiDescription.Parse("""{ "events": [ { "name": "LayerCame" }, { "name": "Fluxion.Animator.StateEntered" }, { "name": "Animator.IKPass" }, { "name": "Knocked", "node": { "title": "Has knocked" } } ] }""");
+        string titles = string.Join(", ", new Catalog(api, Graph()).Beginnings().Select(b => b.Title));
+        Check(titles == "Layer came, Animator state entered, Animator IK pass, Has knocked", titles);
     }
 
     /// <summary>Many graphs at once with one description, each the same as alone.</summary>

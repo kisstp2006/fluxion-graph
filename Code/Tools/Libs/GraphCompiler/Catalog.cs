@@ -210,11 +210,12 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
         _ => f.Result,
     };
 
-    /// <summary>A call's parameters and result: an engine function's or one of the graph's.</summary>
+    /// <summary>A call's parameters and result, an engine function's or one of the graph's, and a message's values.</summary>
     public (List<Param> Params, string Result) Callee(Node n)
     {
         if (n.Kind == "graph.call")
             return File.Function(n.Member) is { } g ? (Params(g), Result(g)) : ([], "");
+        if (n.Kind == "message.say") return (File.Message(n.Member)?.Params ?? [], "");
         return Api.Function(n.Member) is { } fn ? (fn.Given, fn.Result) : ([], "");
     }
 
@@ -363,7 +364,7 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
 
     /// <summary>What an input left unset is given, as the API, the graph's function or the kind's row says it, or null.</summary>
     public JsonNode? DescribedDefault(Node n, string pin) =>
-        n.Kind is "call" or "graph.call" ? Callee(n).Params.Find(p => p.Name == pin).Default : Socket(n, pin, false)?.Default;
+        n.Kind is "call" or "graph.call" or "message.say" ? Callee(n).Params.Find(p => p.Name == pin).Default : Socket(n, pin, false)?.Default;
 
     /// <summary>What an input no link feeds starts as in the editor: a number, a bool, an enum's name for nought, or an array of a
     /// record's.</summary>
