@@ -14,12 +14,6 @@
             .url = "git+https://github.com/kisstp2006/fluxion-foundation#9d0b64f90f89fbb0ad933b94d812b7b4372d1cf9",
             .hash = "fluxion_foundation-0.1.0-mkzx8AyyAQCLaiu3DRcKkF_L0lcV6kkESZhzosA5Qf_o",
         },
-        .fluxion_ui = .{
-            .url = "git+https://github.com/kisstp2006/fluxion-ui#750507113e28ce7cb1bde2ac4626886ae166e2b5",
-            .hash = "fluxion_ui-0.3.0-lw4Ws2xGGAB2ahL2fv1riyFaBI64cBUnshBRjq7JJPGT",
-            // Only the editor's tests use it.
-            .lazy = true,
-        },
     },
     .paths = .{
         "build.zig",
