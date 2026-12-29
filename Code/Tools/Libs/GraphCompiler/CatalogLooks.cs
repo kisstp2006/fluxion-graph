@@ -92,7 +92,7 @@ public sealed partial class Catalog
             case OfferedFor.Functions:
                 if (Api.Function(member) is not { } fn) return InWords(member);
                 return fn.Node.Title.Length > 0 ? fn.Node.Title : IsScript(fn.Class) ? WithItsClass(fn.Name) : InWords(fn.Name);
-            case OfferedFor.Events or OfferedFor.Sends: return Api.Event(member) is { Node.Title: { Length: > 0 } title } ? title : member;
+            case OfferedFor.Events or OfferedFor.Sends: return Api.Event(member) is { Node.Title: { Length: > 0 } title } ? title : EventInWords(member);
             case OfferedFor.Components: return ComponentInWords(member);
             case OfferedFor.Fields or OfferedFor.FieldsToSet:
                 return Api.Field(member) is { } field ? $"{ComponentInWords(field.Component.Name)} {PathInWords(field.Path)}" : member;
@@ -105,9 +105,13 @@ public sealed partial class Catalog
     /// <summary>"Shed.Door.Open" without what the class lies in: "Door.Open".</summary>
     static string WithItsClass(string name) => string.Join('.', name.Split('.')[^2..]);
 
+    /// <summary>"Animator.StateEntered" is "Animator state entered".</summary>
+    static string EventInWords(string name) =>
+        name.LastIndexOf('.') is > 0 and var dot ? $"{name[(name.LastIndexOf('.', dot - 1) + 1)..dot]} {PathInWords(name[(dot + 1)..])}" : InWords(name);
+
     string ComponentInWords(string name) => Api.Component(name) is { Node.Title: { Length: > 0 } title } ? title : name;
 
-    static string PathInWords(string path) => string.Join(' ', path.Split('.').Select(part => InWords(part) is { Length: > 1 } words ? char.ToLowerInvariant(words[0]) + words[1..] : part));
+    static string PathInWords(string path) => string.Join(' ', path.Split('.').Select(part => InWords(part) is { Length: > 1 } words && !char.IsUpper(words[1]) ? char.ToLowerInvariant(words[0]) + words[1..] : InWords(part)));
 
     bool IsScript(string owner) => Api.Classes.GetValueOrDefault(owner) is { IsScript: true };
 
@@ -138,8 +142,9 @@ public sealed partial class Catalog
                 if (words.Length > 0 && words[^1] != ' ') words.Append(' ');
                 if (c == '_') continue;
             }
-            // A word of capitals is left as it is.
-            words.Append(words.Length == 0 ? char.ToUpperInvariant(c) : isLarge && isNextSmall ? char.ToLowerInvariant(c) : c);
+            // A word of capitals is left as it is, but for the "a" of "PathsAFrame".
+            bool isArticle = c == 'A' && begins && char.IsLower(name[i - 1]) && i + 2 < name.Length && char.IsLower(name[i + 2]);
+            words.Append(words.Length == 0 ? char.ToUpperInvariant(c) : isLarge && isNextSmall || isArticle ? char.ToLowerInvariant(c) : c);
         }
         return words.ToString();
     }

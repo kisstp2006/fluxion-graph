@@ -51,19 +51,32 @@ public sealed record Beginning(FunctionKind Kind, string Name, string Title, str
     public bool IsThere { get; init; }
 }
 
+/// <summary>Rows that are offered for the same things, and what they are offered as; null for what each graph has its own of.</summary>
+readonly record struct OfferedRows(List<NodeKind> Rows, List<Entry>? Known);
+
 public sealed partial class Catalog
 {
     /// <summary>Everything the palette offers in a function.</summary>
     public IEnumerable<Entry> Entries(Function f)
     {
+        foreach (var (rows, known) in Api.OffersOf(Nodes, FindOffers))
+            foreach (var e in known ?? Offered(f, rows)) yield return e;
+    }
+
+    /// <summary>The rows in groups, and what is offered of each group that is the same in every graph.</summary>
+    List<OfferedRows> FindOffers()
+    {
+        var offers = new List<OfferedRows>();
         var kinds = Nodes.Kinds;
         for (int i = 0; i < kinds.Count;)
         {
             // Rows offered for the same things, one after another, are offered together for each of them.
             var together = new List<NodeKind> { kinds[i++] };
             while (i < kinds.Count && together[0].For != OfferedFor.Itself && SameThings(kinds[i].For) == SameThings(together[0].For)) together.Add(kinds[i++]);
-            foreach (var e in Offered(f, together)) yield return e;
+            bool isOfTheGraph = together[0].For is OfferedFor.Variables or OfferedFor.Locals or OfferedFor.GraphFunctions or OfferedFor.Messages;
+            offers.Add(new(together, isOfTheGraph ? null : [.. Offered(new(), together)]));
         }
+        return offers;
     }
 
     static OfferedFor SameThings(OfferedFor what) => what switch
@@ -125,7 +138,8 @@ public sealed partial class Catalog
     // ------------------------------------------------------------------ at the end of a wire
 
     /// <summary>What can go at the end of a wire that is drawn from <paramref name="wire"/>, an output or an input of a node of
-    /// <paramref name="f"/>: those that suit it best first, among them the graph's own first, then those a graph begins with.
+    /// <paramref name="f"/>: those that suit it best first, among them the graph's own first, then those a graph begins with,
+    /// then what is of the thing the wire is of.
     /// All of them where the node or its socket is not there.</summary>
     public List<Entry> Entries(Function f, End wire, bool fromOutput)
     {
@@ -134,7 +148,18 @@ public sealed partial class Catalog
         foreach (var e in Entries(f))
             if (Ending(f, e, n, pin) is { } end) ends.Add(end);
         // In the palette's order where nothing else tells them apart.
-        return [.. ends.OrderBy(e => e.Suits).ThenBy(e => e.Origin == NodeOrigin.Graph ? 0 : e.Common ? 1 : 2)];
+        return [.. ends.OrderBy(e => e.Suits).ThenBy(Place)];
+
+        int Place(Entry e) => e switch
+        {
+            { Origin: NodeOrigin.Graph } => 0,
+            { Common: true } => 1,
+            { Pin: Of } => 2,
+            { Pin: OfMethod } when Api.Function(e.Member) is { } fn && Api.Classes.GetValueOrDefault(fn.Class) is { IsOfThings: true } => 2,
+            // A record of many values that takes this as one of them.
+            { Kind: "make" } when fromOutput => 4,
+            _ => 3,
+        };
     }
 
     /// <summary>An entry as the other end of a wire from a pin of <paramref name="n"/>, if it has a socket for it.</summary>
@@ -250,6 +275,6 @@ public sealed partial class Catalog
             IsThere = Has(kind, name),
         };
         foreach (var hook in Api.Hooks.Values) yield return Of(FunctionKind.Hook, hook.Name, InWords(hook.Name), hook.Doc, hook.Node);
-        foreach (var e in Api.Events.Values) yield return Of(FunctionKind.Handler, e.Name, e.Name, e.Doc, e.Node);
+        foreach (var e in Api.Events.Values) yield return Of(FunctionKind.Handler, e.Name, EventInWords(e.Name), e.Doc, e.Node);
     }
 }

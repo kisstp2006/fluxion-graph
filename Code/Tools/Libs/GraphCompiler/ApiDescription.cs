@@ -207,6 +207,16 @@ public sealed class ApiDescription
         return known.All;
     }
 
+    sealed record KnownOffers(NodeSet Of, List<OfferedRows> Rows);
+    volatile KnownOffers? offers;
+
+    /// <summary>What these kinds of nodes are offered as, found out once and not for each graph.</summary>
+    internal List<OfferedRows> OffersOf(NodeSet nodes, Func<List<OfferedRows>> find)
+    {
+        if (offers is not { } known || known.Of != nodes) offers = known = new(nodes, find());
+        return known.Rows;
+    }
+
     /// <summary>Every function and method, methods by their whole name.</summary>
     public IEnumerable<FunctionInfo> AllFunctions() => Functions.Values.Concat(Classes.Values.SelectMany(c => c.Methods));
 
