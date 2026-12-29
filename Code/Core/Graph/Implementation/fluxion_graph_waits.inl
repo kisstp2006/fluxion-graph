@@ -70,6 +70,11 @@ struct open_call {
     /* What fx_graph_later gave for it; 0 if it was not asked, or is done. */
     uint64_t number;
     bool done;
+    /* An fx_graph_error once it failed, and what is said of it: raised when the
+     * function returns, for a graph run inside of it may have told so. */
+    int32_t failed;
+    char *why;
+    size_t why_len;
     /* The thread's stack as the call left it: a graph run inside of the call,
      * whose own calls no number is meant for, has it higher. */
     size_t top;
@@ -89,6 +94,13 @@ static void free_later(fx_graph_runtime *rt, uint64_t number) {
     if (!l) return;
     *l = (later){l->generation + 1, rt->free_later, false, NULL};
     rt->free_later = (uint32_t)number;
+}
+
+/* The call a number was given in, which has not returned. */
+static open_call *open_of(const fx_graph_runtime *rt, uint64_t number) {
+    open_call *o = rt->open;
+    while (o && o->number != number) o = o->outer;
+    return o;
 }
 
 uint64_t fx_graph_later(fx_graph_runtime *rt) {
@@ -111,7 +123,7 @@ uint64_t fx_graph_later(fx_graph_runtime *rt) {
 
 /* The AWAIT at ip: its function called. WAITS: rt->begun is what it will be
  * finished by. */
-static FX_NOINLINE fx_graph_outcome begin_call(unit *u, vm_stack *st, uint8_t *base, uint32_t fo, const uint32_t *ip) {
+static FX_NOINLINE fx_graph_outcome begin_call(unit *u, const fx_graph_instance *inst, vm_stack *st, uint8_t *base, uint32_t fo, const uint32_t *ip) {
     fx_graph_runtime *rt = u->rt;
     const uint32_t function = ((const frame_head *)(base + fo))->function;
     const uint32_t pc = (uint32_t)(ip - (u->code + u->fns[function].code));
@@ -119,18 +131,21 @@ static FX_NOINLINE fx_graph_outcome begin_call(unit *u, vm_stack *st, uint8_t *b
     const callee *c = &u->calls[ip[1]];
     void *args[MAX_ARGS];
     for (uint32_t i = 0; i < ip[3]; i++) args[i] = f + ip[4 + i];
-    open_call o = {u, c, result, 0, false, st->top, rt->open};
+    open_call o = {.u = u, .function = c, .result = result, .top = st->top, .outer = rt->open};
     rt->open = &o;
     c->invoke(c->context, args, result);
     rt->open = o.outer;
     rt->begun = o.number;
-    if (FX_UNLIKELY(fx_scripting_raised())) {
+    if (FX_UNLIKELY(o.failed || must_end(u, inst))) {
         free_later(rt, o.number);
-        locate_raise(u, function, pc);
+        if (o.failed && !fx_scripting_raised()) raise_text(u, function, pc, o.failed, o.why ? o.why : "", o.why_len);
+        else locate_raise(u, function, pc);
+        free(o.why);
         return FX_GRAPH_RAISED;
     }
     if (o.number) return FX_GRAPH_WAITS;
-    if (!c->text_count || keep_texts(st, result, u->texts + c->text_first, c->text_count, 0)) return FX_GRAPH_RETURNED;
+    /* What fx_graph_finish was given is kept already. */
+    if (o.done || !c->text_count || keep_texts(st, result, u->texts + c->text_first, c->text_count, 0)) return FX_GRAPH_RETURNED;
     raise_at_node(u, function, pc, FX_GRAPH_ERROR_OUT_OF_MEMORY, "no memory for text");
     return FX_GRAPH_RAISED;
 }
@@ -179,7 +194,14 @@ static void drop_fiber(fx_graph_runtime *rt, fiber *w) {
 static void end_call(fx_graph_runtime *rt, fiber *w, fx_graph_outcome how) {
     const fx_graph_ended_fn ended = w->ended;
     w->ended = NULL;
-    if (ended) ended(w->ended_context, how, how == FX_GRAPH_RETURNED ? w->frames : NULL);
+    if (ended) {
+        /* The text of its result is there until this returns: no graph run
+         * meanwhile is the outermost, which would drop it. */
+        const size_t before = stack.top;
+        stack.top = before + 1;
+        ended(w->ended_context, how, how == FX_GRAPH_RETURNED ? w->frames : NULL);
+        stack.top = before;
+    }
     drop_fiber(rt, w);
 }
 
@@ -203,8 +225,11 @@ static void end_all(fx_graph_runtime *rt, fiber *cut) {
 /* A call that waits ends with an error, at the node it waits at. */
 static void fail_call(fx_graph_runtime *rt, fiber *w, int32_t code, const char *message, size_t len) {
     leave_line(w);
-    raise_text(w->u, ((const frame_head *)(w->frames + w->frame))->function, w->pc - 1, code, message, len);
-    report_raise(rt, w->inst->module);
+    /* Said and not raised: something else may be, by who tells this. */
+    const unit *u = w->u;
+    const uint32_t node = fx_graph_node_at(u->h, ((const frame_head *)(w->frames + w->frame))->function, w->pc - 1);
+    fx_scripting_diagnostic d = {FX_SCRIPTING_ERROR, node == FX_GRAPH_NONE ? 0 : node, 0, {u->path, u->path_len}, {message, len}, code};
+    fx_scripting_report(rt->host, w->inst->module, &d);
     end_call(rt, w, FX_GRAPH_RAISED);
 }
 
@@ -248,7 +273,8 @@ static FX_NOINLINE fx_graph_outcome suspend(unit *u, fx_graph_instance *inst, co
         if (!(w->frames = aalloc(w->capacity))) w->capacity = 0;
     }
     vm_stack *st = &stack;
-    uint32_t held = st->held_count + (st->fill != NULL);
+    /* Those with text in them: mostly none, and nothing to look for. */
+    uint32_t held = st->held_count + (st->used != 0);
     bool ok = w && w->frames && (!held || reserve((void **)&w->texts, &w->text_capacity, held, sizeof *w->texts));
     if (ok) {
         w->u = u;
@@ -283,6 +309,7 @@ static FX_NOINLINE fx_graph_outcome suspend(unit *u, fx_graph_instance *inst, co
     /* The text it will still read, and no more: one that waits again and again
      * would gather all it ever made. */
     w->text_count = 0;
+    w->thread = st;
     for (uint32_t i = 0; i < held; i++) {
         text_chunk *c = i < st->held_count ? st->held[i] : st->fill;
         if (points_into(w->frames, size, c)) c->holders++, w->texts[w->text_count++] = c;
@@ -311,31 +338,43 @@ static bool give(vm_stack *st, const fiber *w, uint8_t *frame) {
     return !c->text_count || keep_texts(st, to, w->u->texts + c->text_first, c->text_count, 0);
 }
 
-/* A call out of the line goes on: its frames back on the stack, and run to
+/* The frames of a call that waited, in function, back on the stack, and run to
  * its end or to its next wait. */
-static void resume(fx_graph_runtime *rt, vm_stack *st, fiber *w) {
-    const fx_scripting_module module = w->inst->module;
+static fx_graph_outcome go_on(vm_stack *st, fiber *w, uint32_t function) {
     const size_t before = st->top, rb = (before + 15) & ~(size_t)15;
-    fx_graph_outcome how = FX_GRAPH_RAISED;
-    uint32_t function = ((const frame_head *)(w->frames + w->frame))->function;
     if (rb + w->size > STACK_SIZE) {
         raise_at_node(w->u, function, w->pc - 1, FX_GRAPH_ERROR_STACK, "the graph stack is full");
-    } else {
-        if (!before && (st->used | st->held_count)) forget_text(st);
-        /* Its text the thread's now, which a wait again holds as well. */
-        bool ok = !w->text_count || reserve((void **)&st->held, &st->held_capacity, st->held_count + w->text_count, sizeof *st->held);
-        if (ok) {
-            for (uint32_t i = 0; i < w->text_count; i++) st->held[st->held_count++] = w->texts[i];
-            w->text_count = 0;
-            uint8_t *base = st->base + rb;
-            memcpy(base, w->frames, w->size);
-            ok = give(st, w, base + w->frame + sizeof(frame_head));
-            /* Its frames are on the stack: where they were has room for its result. */
-            if (ok) how = execute(st, w->u, w->inst, base, w->frame, w->pc, w->ended ? w->frames : NULL);
-            st->top = before;
-            st->thing = 0;
-        }
-        if (!ok) raise_at_node(w->u, function, w->pc - 1, FX_GRAPH_ERROR_OUT_OF_MEMORY, "no memory to go on after a wait");
+        return FX_GRAPH_RAISED;
+    }
+    if (!before && (st->used | st->held_count)) forget_text(st);
+    /* Its text the thread's now, which a wait again holds as well. */
+    assert((!w->text_count || w->thread == st) && "a runtime changes threads only while none of its calls that wait has text");
+    if (w->text_count && !reserve((void **)&st->held, &st->held_capacity, st->held_count + w->text_count, sizeof *st->held)) goto no_memory;
+    for (uint32_t i = 0; i < w->text_count; i++) st->held[st->held_count++] = w->texts[i];
+    w->text_count = 0;
+    uint8_t *base = st->base + rb;
+    memcpy(base, w->frames, w->size);
+    if (!give(st, w, base + w->frame + sizeof(frame_head))) goto no_memory;
+    /* Its frames are on the stack: where they were has room for its result. */
+    const fx_graph_outcome how = execute(st, w->u, w->inst, base, w->frame, w->pc, w->ended ? w->frames : NULL);
+    st->top = before;
+    st->thing = 0;
+    return how;
+no_memory:
+    raise_at_node(w->u, function, w->pc - 1, FX_GRAPH_ERROR_OUT_OF_MEMORY, "no memory to go on after a wait");
+    return FX_GRAPH_RAISED;
+}
+
+/* A call out of the line goes on. */
+static void resume(fx_graph_runtime *rt, vm_stack *st, fiber *w) {
+    const fx_scripting_module module = w->inst->module;
+    const uint32_t function = ((const frame_head *)(w->frames + w->frame))->function;
+    fx_graph_outcome how = FX_GRAPH_RAISED;
+    if (!st->top) {
+        how = go_on(st, w, function);
+    } else if (go_deeper(st, w->u, function, w->pc - 1)) {
+        how = go_on(st, w, function);
+        come_back(st);
     }
     if (how == FX_GRAPH_WAITS) {
         rt->suspended->ended = w->ended;
@@ -411,11 +450,12 @@ size_t fx_graph_tick(fx_graph_runtime *rt, fx_graph_clock *clock, double seconds
     if (!clock) clock = &rt->clock;
     vm_stack *st = thread_stack();
     if (!st || clock->ticking) return 0;
-    if (!st->top) free_gone(rt, NULL);
+    if (!st->top) free_gone(rt);
     const uint32_t frame = clock->frame, count = clock->count;
     const bool pass_over_new = clock->frame_begun;
     clock->frame_begun = false;
-    if (!(seconds > 0)) seconds = 0;
+    /* Without end, no wait would have an end: infinity less infinity is no number. */
+    seconds = seconds > 0 ? fmin(seconds, DBL_MAX) : 0;
     clock->ticking = true;
     clock->seconds += seconds;
     size_t resumed = 0;
@@ -450,14 +490,21 @@ size_t fx_graph_tick(fx_graph_runtime *rt, fx_graph_clock *clock, double seconds
 
 size_t fx_graph_waiting(const fx_graph_runtime *rt) { return rt->waiting; }
 
+size_t fx_graph_later_size(const fx_graph_runtime *rt, uint64_t number) {
+    const later *l = later_of(rt, number);
+    if (!l) return 0;
+    if (l->call) return l->call->u->calls[l->call->import].size;
+    const open_call *o = open_of(rt, number);
+    return o ? o->function->size : 0;
+}
+
 bool fx_graph_finish(fx_graph_runtime *rt, uint64_t number, const void *result) {
     later *l = later_of(rt, number);
     if (!l) return false;
     fiber *w = l->call;
     if (!w) {
         /* Done before it returned: the result goes where the function's own would. */
-        open_call *o = rt->open;
-        while (o && o->number != number) o = o->outer;
+        open_call *o = open_of(rt, number);
         if (!o) return false;
         o->number = 0;
         o->done = true;
@@ -466,8 +513,7 @@ bool fx_graph_finish(fx_graph_runtime *rt, uint64_t number, const void *result) 
         if (!o->result) return true;
         if (result) memcpy(o->result, result, c->size);
         else memset(o->result, 0, c->size);
-        if (c->text_count && !keep_texts(&stack, o->result, o->u->texts + c->text_first, c->text_count, 0))
-            fx_scripting_raise(FX_GRAPH_ERROR_OUT_OF_MEMORY, S("no memory for text"));
+        if (c->text_count && !keep_texts(&stack, o->result, o->u->texts + c->text_first, c->text_count, 0)) o->failed = FX_GRAPH_ERROR_OUT_OF_MEMORY;
         return true;
     }
     const callee *c = &w->u->calls[w->import];
@@ -484,9 +530,18 @@ bool fx_graph_finish(fx_graph_runtime *rt, uint64_t number, const void *result) 
 bool fx_graph_fail(fx_graph_runtime *rt, uint64_t number, const char *message, size_t len) {
     later *l = later_of(rt, number);
     if (!l) return false;
-    /* Before it returned: as if it had raised, which it now has. */
-    if (!l->call) fx_scripting_raise(FX_GRAPH_ERROR_FAILED, message, len);
-    else fail_call(rt, l->call, FX_GRAPH_ERROR_FAILED, message, len);
+    if (l->call) {
+        fail_call(rt, l->call, FX_GRAPH_ERROR_FAILED, message, len);
+        return true;
+    }
+    /* Before it returned: raised at its node once it does. */
+    open_call *o = open_of(rt, number);
+    if (!o) return false;
+    o->number = 0;
+    o->done = true;
+    free_later(rt, number);
+    o->failed = FX_GRAPH_ERROR_FAILED;
+    if (len && (o->why = malloc(len))) memcpy(o->why, message, o->why_len = len);
     return true;
 }
 
@@ -512,14 +567,11 @@ fx_graph_outcome fx_graph_call(fx_graph_instance *inst, const fx_scripting_entry
         fx_scripting_raise(FX_GRAPH_ERROR_INSTANCE, S("a call of no graph's function, or on no instance"));
         return FX_GRAPH_RAISED;
     }
-    const entry *e = entry_->context;
-    if (inst->u != e->u) {
-        raise_at_node(e->u, e->function, 0, FX_GRAPH_ERROR_INSTANCE, "an instance of another module");
-        return FX_GRAPH_RAISED;
-    }
-    fx_graph_outcome how = run(e->u, inst, e->function, args, result);
+    if (!fits_instance(entry_->context, inst)) return FX_GRAPH_RAISED;
+    const fx_graph_runtime *rt = inst->rt;
+    fx_graph_outcome how = run(inst->u, inst, (uint32_t)((uintptr_t)entry_->context & FUNCTION_MASK), args, result);
     if (how == FX_GRAPH_WAITS) {
-        fiber *w = e->u->rt->suspended;
+        fiber *w = rt->suspended;
         w->ended = ended;
         w->ended_context = context;
     }

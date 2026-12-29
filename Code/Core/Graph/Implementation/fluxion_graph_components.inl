@@ -6,10 +6,11 @@
  * it may have moved it since.
  */
 
-/* Why an instruction reached no component: what the engine raised, or that it is not there. */
-static FX_NOINLINE bool unreached(unit *u, const uint8_t *base, uint32_t fo, const uint32_t *ip, uint64_t thing) {
+/* Why the call ends at an instruction: what the engine raised, that the code is
+ * no longer there, or that the thing has no such component. */
+static FX_NOINLINE bool unreached(unit *u, const fx_graph_instance *inst, const uint8_t *base, uint32_t fo, const uint32_t *ip, uint64_t thing) {
     const uint32_t function = ((const frame_head *)(base + fo))->function, pc = (uint32_t)(ip - (u->code + u->fns[function].code));
-    if (fx_scripting_raised()) {
+    if (must_end(u, inst)) {
         locate_raise(u, function, pc);
         return false;
     }
@@ -28,7 +29,7 @@ static FX_ALWAYS_INLINE uint64_t thing_of(const fx_graph_instance *inst, const u
     return thing;
 }
 
-/* The GETF or SETF at ip; false if it raised. */
+/* The GETF or SETF at ip; false if the call ends there. */
 static FX_NOINLINE bool reach_field(vm_stack *st, unit *u, const fx_graph_instance *inst, uint8_t *base, uint32_t fo, const uint32_t *ip) {
     const component *c = &u->components[ip[1]];
     const bool gets = ip[0] == FX_GRAPH_OP_GETF;
@@ -38,7 +39,7 @@ static FX_NOINLINE bool reach_field(vm_stack *st, unit *u, const fx_graph_instan
     if (!thing || st->thing != thing || st->found_as->context != c->context || st->found_as->ops.get != c->ops.get) {
         st->thing = 0;
         at = thing ? c->ops.get(c->context, thing) : NULL;
-        if (FX_UNLIKELY(!at)) return unreached(u, base, fo, ip, thing);
+        if (FX_UNLIKELY(!at)) return unreached(u, inst, base, fo, ip, thing);
         /* A property's own code runs next, which may move it. */
         if (!c->property) {
             st->found = at;
@@ -54,7 +55,7 @@ static FX_NOINLINE bool reach_field(vm_stack *st, unit *u, const fx_graph_instan
         st->thing = 0;
         if (gets) c->property->get(c->property->context, at, value);
         else c->property->set(c->property->context, at, value);
-        if (fx_scripting_raised()) return unreached(u, base, fo, ip, thing);
+        if (must_end(u, inst)) return unreached(u, inst, base, fo, ip, thing);
     }
     /* Text it gave is the engine's: kept for the calls running. */
     if (FX_LIKELY(!c->text_count || !gets) || keep_texts(st, value, u->texts + c->text_first, c->text_count, 0)) return true;
@@ -63,17 +64,19 @@ static FX_NOINLINE bool reach_field(vm_stack *st, unit *u, const fx_graph_instan
     return false;
 }
 
-/* The HASC, ADDC or DROPC at ip; false if it raised. */
+/* The HASC, ADDC or DROPC at ip; false if the call ends there. */
 static FX_NOINLINE bool reach_component(unit *u, const fx_graph_instance *inst, uint8_t *base, uint32_t fo, const uint32_t *ip) {
     const component *c = &u->components[ip[1]];
     uint8_t *frame = base + fo + sizeof(frame_head);
     const uint64_t thing = thing_of(inst, frame, ip[2]);
-    if (ip[0] == FX_GRAPH_OP_ADDC) return (thing && c->ops.add(c->context, thing)) || unreached(u, base, fo, ip, thing);
-    /* No thing has no component, and none to take off. */
-    if (ip[0] == FX_GRAPH_OP_DROPC) {
+    bool reached = true;
+    if (ip[0] == FX_GRAPH_OP_ADDC) {
+        reached = thing && c->ops.add(c->context, thing);
+    } else if (ip[0] == FX_GRAPH_OP_DROPC) {
+        /* No thing has no component, and none to take off. */
         if (thing) c->ops.remove(c->context, thing);
     } else {
         frame[ip[3]] = thing && c->ops.get(c->context, thing);
     }
-    return !fx_scripting_raised() || unreached(u, base, fo, ip, thing);
+    return (reached && !must_end(u, inst)) || unreached(u, inst, base, fo, ip, thing);
 }

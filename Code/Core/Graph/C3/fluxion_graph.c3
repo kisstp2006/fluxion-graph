@@ -45,6 +45,12 @@ const CInt ERROR_FAILED = 6;
 const CInt ERROR_COMPONENT = 7;
 
 <*
+ As many runs of graphs may be inside a first one on a thread: one more
+ raises ERROR_STACK.
+*>
+const uint MOST_NESTED = 64;
+
+<*
  What a mark tells: a node begins, its inputs ready; what a node gives is in
  its place; the run goes along a wire.
 *>
@@ -188,6 +194,7 @@ extern fn void fx_graph_begin_frame(Runtime runtime, Clock clock);
 extern fn ulong fx_graph_later(Runtime runtime);
 extern fn bool fx_graph_finish(Runtime runtime, ulong number, void* result);
 extern fn bool fx_graph_fail(Runtime runtime, ulong number, char* message, usz len);
+extern fn usz fx_graph_later_size(Runtime runtime, ulong number);
 extern fn usz fx_graph_waiting(Runtime runtime);
 extern fn CInt fx_graph_instance_create(Runtime runtime, ulong mod, ulong self, Clock clock, Instance* out);
 extern fn void fx_graph_instance_destroy(Instance instance);
@@ -284,6 +291,10 @@ fn ulong Runtime.later(self) => fx_graph_later(self);
 *>
 fn bool Runtime.finish(self, ulong number, void* result = null) => fx_graph_finish(self, number, result);
 fn bool Runtime.fail(self, ulong number, String message) => fx_graph_fail(self, number, message.ptr, message.len);
+<*
+ The bytes of the result a number's function gives, which finish reads.
+*>
+fn usz Runtime.later_size(self, ulong number) => fx_graph_later_size(self, number);
 <*
  Whether a module's code waits for the event of an import of its image.
 *>

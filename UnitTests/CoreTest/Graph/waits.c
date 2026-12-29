@@ -498,6 +498,24 @@ static void test_functions(void) {
     FX_CHECK(fx_graph_finish(rt, one, NULL) && tick(NULL, 0) == 1 && LOGGED(1) && note_is(a, ""));
     FX_CHECK(!fx_graph_finish(rt, 0, NULL) && !fx_graph_finish(rt, 12345, NULL) && !fx_graph_later(rt));
 
+    /* The place of one that is done is used again: by another number, which the old one is not. */
+    start(a, "loading", 1, 0);
+    one = last_number;
+    FX_CHECK(fx_graph_finish(rt, one, NULL) && tick(NULL, 0) == 1 && LOGGED(1));
+    start(a, "loading", 2, 0);
+    two = last_number;
+    FX_CHECK((uint32_t)one == (uint32_t)two && one != two && !fx_graph_finish(rt, one, NULL) && !fx_graph_fail(rt, one, S("late")));
+    FX_CHECK(tick(NULL, 0) == 0 && fx_graph_waiting(rt) == 1 && fx_graph_finish(rt, two, &s) && tick(NULL, 0) == 1 && LOGGED(2));
+
+    /* However much time passes, it is not done by that. */
+    start(a, "loading", 3, 0);
+    start(a, "told", 0, 0);
+    start(a, "timed", 4, 1e30f);
+    start(a, "hearing", 5, 1e30f);
+    FX_CHECK(tick(NULL, INFINITY) == 2 && LOGGED(4, -5) && tick(NULL, INFINITY) == 0 && tick(NULL, INFINITY) == 0 && fx_graph_waiting(rt) == 2);
+    const label came = {6, {"it", 2}};
+    FX_CHECK(fx_graph_finish(rt, last_number, NULL) && fx_graph_instance_hear(a, named, &came) == 1 && tick(NULL, 0) == 2 && LOGGED(3, 6));
+
     /* Done when it returns, in either way: the graph goes on at once. */
     done = AT_ONCE;
     start(a, "loading", 3, 0);
