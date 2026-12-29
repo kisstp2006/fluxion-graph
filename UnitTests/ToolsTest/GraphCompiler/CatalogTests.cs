@@ -40,7 +40,7 @@ sealed unsafe partial class SoundTests
         Check(Shown(look.Inputs) == "name:name, score:score" && look.Inputs.All(s => s.CanBeSet), Shown(look.Inputs));
 
         look = catalog.Look(f, Node(f, "component.set", "Lamp.At"));
-        Check(look is { Title: "Set Lamp at", Group: "Lamp", Family: "call", Origin: NodeOrigin.Engine } && look.Inputs[1] is { Name: "of", IsSelf: true, CanBeSet: false } &&
+        Check(look is { Title: "Set at", Group: "Lamp", Family: "call", Origin: NodeOrigin.Engine } && look.Inputs[1] is { Name: "of", IsSelf: true, CanBeSet: false } &&
               look.Inputs[2] is { Title: "To", Type: "Point", CanBeSet: true } && Shown(look.Outputs) == "then:Done, value:At", look + Shown(look.Outputs));
         look = catalog.Look(f, Node(f, "script.get", "Night.power"));
         Check(look is { Title: "Night.power", Group: Catalog.YourScripts, Origin: NodeOrigin.Script, Doc: "How loud." } && Shown(look.Outputs) == "value:Power", look.ToString());
@@ -279,6 +279,24 @@ sealed unsafe partial class SoundTests
             Check(string.Join(" ", world.Kept) == wanted && World.Taken == 0, $"{way}: {string.Join(" ", world.Kept)}, {World.Taken} copies left");
         }
 
+        // A variable's list is its own: set, it holds what the other does, and is the same list still.
+        World.Lists.Clear();
+        World.Lists.AddRange([[1], [2, 3]]);
+        world.Kept.Clear();
+        g = Graph(("all", "floats"), ("others", "floats"));
+        f = Hook(g, out last);
+        var set = Next(f, ref last, "var.set", "all");
+        f.Link(Node(f, "var.get", "others"), "value", set, "value");
+        each = Next(f, ref last, "list.add").Set("item", 4);
+        f.Link(set, "value", each, "list");
+        using (var on = world.Run(g, on =>
+               {
+                   WithList(on);
+                   ulong second = 2;
+                   on.Set("others", &second);
+               }))
+            Check(World.Get<ulong>(on, "all") == 1 && World.Lists is [[2, 3, 4], [2, 3]], $"a list set: {World.Get<ulong>(on, "all")}, {string.Join(" | ", World.Lists.Select(list => string.Join(" ", list)))}");
+
         g = Graph();
         f = Hook(g, out last);
         Next(f, ref last, "flow.for_each");
@@ -331,7 +349,7 @@ sealed unsafe partial class SoundTests
         var catalog = new Catalog(api, g);
         Check(catalog.Look(f, Node(f, "call", "Pictures.Load")).Outputs.Single(s => s.Name == "value").Kind == "Picture", "what a function gives a handle of");
         var entries = catalog.Entries(f).ToList();
-        Check(entries.Where(e => e.Kind == "component.get").Select(e => e.Title).SequenceEqual(["Paint coats"]), "none for what is the engine's own");
+        Check(entries.Where(e => e.Kind == "component.get").Select(e => e.Title).SequenceEqual(["Coats"]), "none for what is the engine's own");
         string scripts = string.Join(", ", entries.Where(e => e.Origin == NodeOrigin.Script).Select(e => $"{e.Title} ({e.Category}, {e.Icon})"));
         Check(scripts == "Door.Open (Doors, doorOpen), How strong (Doors, doorOpen), Door.Mood (Doors, heart)", scripts);
         var ends = catalog.Entries(f, new(Node(f, "self").Id, "value"), true).Select(e => e.Title).ToList();

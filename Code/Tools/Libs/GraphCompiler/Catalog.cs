@@ -363,18 +363,23 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
     }
 
     /// <summary>What an input left unset is given, as the API, the graph's function or the kind's row says it, or null.</summary>
-    public JsonNode? DescribedDefault(Node n, string pin) =>
-        n.Kind is "call" or "graph.call" or "message.say" ? Callee(n).Params.Find(p => p.Name == pin).Default : Socket(n, pin, false)?.Default;
+    public JsonNode? DescribedDefault(Node n, string pin) => n.Kind switch
+    {
+        "call" or "graph.call" or "message.say" => Callee(n).Params.Find(p => p.Name == pin).Default,
+        "component.set" when pin == "value" => Api.Field(n.Member)?.Default,
+        "make" => Api.Type(n.Type)?.Fields.Find(field => field.Name == pin)?.Default,
+        _ => Socket(n, pin, false)?.Default,
+    };
 
     /// <summary>What an input no link feeds starts as in the editor: a number, a bool, an enum's name for nought, or an array of a
-    /// record's.</summary>
+    /// record's, with what a new one has in them.</summary>
     public static JsonNode? DefaultValue(TypeInfo? t) => t?.Kind switch
     {
         TypeKind.Bool => JsonValue.Create(false),
         TypeKind.Int or TypeKind.Float => JsonValue.Create(0),
         TypeKind.Enum when t.Members.Count > 0 => t.Members.Find(m => m.Value == 0).Name is { } none ? JsonValue.Create(none) : JsonValue.Create(0),
         TypeKind.String => JsonValue.Create(""),
-        TypeKind.Record => new JsonArray([.. t.Fields.Select(_ => (JsonNode?)JsonValue.Create(0))]),
+        TypeKind.Record => new JsonArray([.. t.Fields.Select(field => field.Default?.DeepClone() ?? JsonValue.Create(0))]),
         _ => null,
     };
 }

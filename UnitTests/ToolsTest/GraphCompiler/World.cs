@@ -120,6 +120,7 @@ sealed unsafe class World : IDisposable
         api.AddFunction(new("floats.has", &HasItem, types.Of<bool>(), [floats, f32], ["list", "item"], flags: ApiDescription.PureFlag));
         api.AddFunction(new("floats.taken", &TakeList, floats, [floats], ["list"]));
         api.AddFunction(new("floats.done", &GiveBack, default, [floats], ["list"]));
+        api.AddFunction(new("floats.fill", &FillList, default, [floats, floats], ["list", "from"]));
         api.AddComponent("Lamp", types.Record<Lamp>("Lamp"), &GetLamp, &AddLamp, &RemoveLamp, doc: "A light.");
         HitEvent = api.AddEvent("hit", f32);
         NamedEvent = api.AddEvent("named", label);
@@ -284,6 +285,14 @@ sealed unsafe class World : IDisposable
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static void GiveBack(void* context, void** args, void* result) => Taken--;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void FillList(void* context, void** args, void* result)
+    {
+        var (list, from) = (ListOf(args[0]), ListOf(args[1]).ToArray());
+        list.Clear();
+        list.AddRange(from);
+    }
 
     /// <summary>Text that is there later.</summary>
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

@@ -444,7 +444,13 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
                 var variable = m.Variables[n.Member];
                 var v = Input(n, "value", variable.Type);
                 Ran(n);
-                Write(variable, v);
+                if (api.List(variable.Type.Name)?.Function(ListInfo.Fill) is { } fill && api.Function(fill) != null)
+                {
+                    var own = Read(variable);
+                    CallOf(fill, [own, v]);
+                    v = own;
+                }
+                else Write(variable, v);
                 Give(n, "value", v);
                 Then(() => Chain(n, "then", k));
                 break;
@@ -468,7 +474,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
                 var field = api.Field(n.Member)!.Value;
                 var t = Type(field.Type);
                 var of = Of(n);
-                var v = Input(n, "value", t);
+                var v = Input(n, "value", t, cat.DescribedDefault(n, "value"));
                 Ran(n);
                 Op(Graph.Op.SetF, Import(field), of, v);
                 Give(n, "value", v);
