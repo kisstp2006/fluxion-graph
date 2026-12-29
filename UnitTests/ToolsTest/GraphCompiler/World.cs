@@ -4,6 +4,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json.Nodes;
 using Fluxion.Graph;
 using Fluxion.Graph.Compiler;
 using Fluxion.Reflect;
@@ -30,6 +31,11 @@ struct Label
     public ReflectStr Name;
 }
 
+struct Night
+{
+    public float Power;
+}
+
 struct Lamp
 {
     public float Energy;
@@ -38,12 +44,29 @@ struct Lamp
     public int Colour;
 }
 
+static class Numbered
+{
+    /// <summary>A new node with the next number and not any: what a test says of a node stays the same.</summary>
+    public static Node Put(this Function f, string kind)
+    {
+        var n = new Node { Id = (uint)f.Nodes.Count + 1, Kind = kind };
+        f.Nodes.Add(n);
+        return n;
+    }
+}
+
 sealed unsafe class World : IDisposable
 {
     /// <summary>The things there are, by their handles from 1; what an instance of <see cref="Run"/> is on.</summary>
     public const int Things = 16, Own = 7;
     static readonly Lamp* lamps = (Lamp*)NativeMemory.AllocZeroed(Things, (nuint)sizeof(Lamp));
     static readonly bool[] lit = new bool[Things];
+
+    /// <summary>What each thing's script of the class Night holds; the lists there are, by their handles from 1, and how many
+    /// copies of them loops have taken and not given back.</summary>
+    public static readonly float[] Power = new float[Things];
+    public static readonly List<List<float>> Lists = [];
+    public static int Taken;
 
     static readonly List<string> kept = [];
     static byte* room;
@@ -83,6 +106,20 @@ sealed unsafe class World : IDisposable
         api.AddFunction(new("load", &Load, text, [i32], ["id"], flags: ApiDescription.TakesTimeFlag));
         api.AddFunction(new("rest", &Rest, default, [], flags: ApiDescription.TakesTimeFlag));
         api.AddFunction(new("turn", &Turn, point, [point], ["point"]));
+        api.AddFunction(new("send_hit", &SendHit, default, [types.Of<ulong>(), f32], ["to", "payload"]));
+        api.AddClass("Night", types.Record<Night>("Night"), methods:
+        [
+            new("get_power", &GetPower, f32, [], flags: ApiDescription.PureFlag), new("set_power", &SetPower, default, [f32], ["value"]),
+            new("get_size", &GetPower, f32, [], flags: ApiDescription.PureFlag), new("play_thunder", &PlayThunder, default, [f32], ["loudness"]),
+        ]);
+        var floats = types.DefineScalar("floats", ReflectKind.Int, 64, false);
+        api.AddFunction(new("floats.count", &CountOf, i32, [floats], ["list"], flags: ApiDescription.PureFlag));
+        api.AddFunction(new("floats.at", &ItemAt, f32, [floats, i32], ["list", "index"], flags: ApiDescription.PureFlag));
+        api.AddFunction(new("floats.add", &AddItem, default, [floats, f32], ["list", "item"]));
+        api.AddFunction(new("floats.remove", &RemoveItem, types.Of<bool>(), [floats, f32], ["list", "item"]));
+        api.AddFunction(new("floats.has", &HasItem, types.Of<bool>(), [floats, f32], ["list", "item"], flags: ApiDescription.PureFlag));
+        api.AddFunction(new("floats.taken", &TakeList, floats, [floats], ["list"]));
+        api.AddFunction(new("floats.done", &GiveBack, default, [floats], ["list"]));
         api.AddComponent("Lamp", types.Record<Lamp>("Lamp"), &GetLamp, &AddLamp, &RemoveLamp, doc: "A light.");
         HitEvent = api.AddEvent("hit", f32);
         NamedEvent = api.AddEvent("named", label);
@@ -109,7 +146,21 @@ sealed unsafe class World : IDisposable
         Events = events = new(api);
         Host = new(api, events);
         Vm = ticked = new(Host, "graph", [GraphFile.Extension], budget: Budget);
-        Api = ApiDescription.Parse(api.Describe());
+        Api = ApiDescription.Parse(Marked(api.Describe()));
+    }
+
+    /// <summary>The description with what the engine adds to it.</summary>
+    static string Marked(string description)
+    {
+        var root = JsonNode.Parse(description)!;
+        root["lists"] = JsonNode.Parse("""[ { "type": "floats", "item": "float", "title": "list of numbers" } ]""");
+        JsonNode Named(string of, string name) => root[of]!.AsArray().First(e => e!["name"]!.GetValue<string>() == name)!;
+        Named("events", "hit")["send"] = "send_hit";
+        var night = Named("classes", "Night");
+        night["script"] = true;
+        night["former"] = new JsonArray("Dusk");
+        night["fields"] = JsonNode.Parse("""[ { "name": "power", "type": "float", "doc": "How loud.", "former": ["force"] }, { "name": "size", "type": "float", "doc": "" }, { "name": "gone", "type": "float" } ]""");
+        return root.ToJsonString();
     }
 
     public string Text => Api.Types.Values.First(t => t.Kind == TypeKind.String).Name;
@@ -185,6 +236,54 @@ sealed unsafe class World : IDisposable
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     static void Add(void* context, void** args, void* result) => *(float*)result = *(float*)args[0] + *(float*)args[1];
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void SendHit(void* context, void** args, void* result) => kept.Add($"hit {*(ulong*)args[0]} {*(float*)args[1]}");
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void GetPower(void* context, void** args, void* result) => *(float*)result = *(ulong*)args[0] < Things ? Power[*(ulong*)args[0]] : 0;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void SetPower(void* context, void** args, void* result)
+    {
+        if (*(ulong*)args[0] < Things) Power[*(ulong*)args[0]] = *(float*)args[1];
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void PlayThunder(void* context, void** args, void* result) => kept.Add($"thunder {*(ulong*)args[0]} {*(float*)args[1]}");
+
+    /// <summary>The list of a handle; one that nobody sees for a handle of none.</summary>
+    static List<float> ListOf(void* handle) => *(ulong*)handle is > 0 and var h && h <= (ulong)Lists.Count ? Lists[(int)h - 1] : [];
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void CountOf(void* context, void** args, void* result) => *(int*)result = ListOf(args[0]).Count;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void ItemAt(void* context, void** args, void* result)
+    {
+        var (list, index) = (ListOf(args[0]), *(int*)args[1]);
+        *(float*)result = index >= 0 && index < list.Count ? list[index] : -1;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void AddItem(void* context, void** args, void* result) => ListOf(args[0]).Add(*(float*)args[1]);
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void RemoveItem(void* context, void** args, void* result) => *(bool*)result = ListOf(args[0]).Remove(*(float*)args[1]);
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void HasItem(void* context, void** args, void* result) => *(bool*)result = ListOf(args[0]).Contains(*(float*)args[1]);
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void TakeList(void* context, void** args, void* result)
+    {
+        Lists.Add([.. ListOf(args[0])]);
+        Taken++;
+        *(ulong*)result = (ulong)Lists.Count;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    static void GiveBack(void* context, void** args, void* result) => Taken--;
 
     /// <summary>Text that is there later.</summary>
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

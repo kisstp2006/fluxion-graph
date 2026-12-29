@@ -18,8 +18,12 @@ public enum Repair
     None,
     /// <summary>Take <see cref="Problem.Wire"/> off.</summary>
     TakeOffWire,
-    /// <summary>Give one of the nodes with this number a new one.</summary>
+    /// <summary>Give one of the nodes with this number a new one: <see cref="Function.NewId"/>.</summary>
     GiveNewNumber,
+    /// <summary>Let the node name <see cref="Problem.NewName"/>, or without a node the handler that event: what it names was called otherwise once.</summary>
+    UseNewName,
+    /// <summary>Take the value off that is set on <see cref="Problem.Pin"/>, so that it is the usual one.</summary>
+    PutBackValue,
 }
 
 /// <summary>What is wrong, and the node it is wrong at (0: the function as a whole, or without one the graph).</summary>
@@ -29,7 +33,11 @@ public readonly record struct Problem(string Function, uint Node, string Message
     public string? Pin { get; init; }
     /// <summary>The link it is about, if it is one.</summary>
     public Link? Wire { get; init; }
+    /// <summary>The graph runs all the same, but hardly as it is meant.</summary>
+    public bool IsWarning { get; init; }
     public Repair Repair { get; init; }
+    /// <summary>What is called so now, for <see cref="Repair.UseNewName"/>.</summary>
+    public string? NewName { get; init; }
     /// <summary>The message with what it names apart, for who says it in another language: its format is the same each time
     /// the same thing is wrong. What it names may be such a message in turn.</summary>
     public FormattableString? Words { get; init; }
@@ -55,6 +63,8 @@ public sealed class CompileResult
 
 public static class GraphCompiler
 {
+    /// <summary>A graph's image, or all that keeps it from having one. Whatever the graph is, nothing is thrown. Several may be
+    /// compiled at once, each on a thread of its own, with one <paramref name="api"/> and the same <paramref name="nodes"/>.</summary>
     /// <param name="watched">With marks, for <see cref="GraphRuntime.Marked"/> to be told of each node, value and wire of
     /// the instances watched. They cost the others a jump each.</param>
     /// <param name="nodes">The kinds of nodes there are: the library's own without it, and those of plugins with
@@ -62,7 +72,9 @@ public static class GraphCompiler
     public static CompileResult Compile(GraphFile file, ApiDescription api, bool watched = false, NodeSet? nodes = null)
     {
         var result = new CompileResult();
+        result.Problems.AddRange(file.Faults);
         var m = new Module(new Catalog(api, file, nodes), watched);
+        foreach (var fault in GraphNames.Faults(file)) (fault.IsWarning ? result.Warnings : result.Problems).Add(fault);
         m.Lay(result.Problems);
         var functions = new List<FunctionCompiler>();
         for (int i = 0; i < file.Functions.Count; i++)

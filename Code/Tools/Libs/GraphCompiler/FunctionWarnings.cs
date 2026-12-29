@@ -21,16 +21,30 @@ sealed partial class FunctionCompiler
     {
         if (flow == null) return;
         cat.Index(f);
+        WarnOfNames();
         WarnOfWires();
         WarnOfNodes();
         if (result != null && f.Kind == FunctionKind.Hook && WaitsAt() is { } wait)
             Warn(wait.Id, $"{f.Name} gives a value, and the engine does not wait for it: after a wait it is not given");
+        else if (result != null && f.Connectable && WaitsAt() is { } late)
+            Warn(late.Id, $"{f.Name} gives a value and may wait: who calls it from outside of the graph has none when the call comes back");
         if (toldNodes.Count == 0) WarnOfEndlessLoops();
         cat.Forget();
     }
 
     void Warn(uint at, FormattableString words, string? pin = null, Link? wire = null) =>
-        told.Warnings.Add(Problem.Of(f.Name, at, words) with { Pin = pin, Wire = wire, Repair = wire == null ? Repair.None : Repair.TakeOffWire });
+        told.Warnings.Add(Problem.Of(f.Name, at, words) with { IsWarning = true, Pin = pin, Wire = wire, Repair = wire == null ? Repair.None : Repair.TakeOffWire });
+
+    /// <summary>What the engine calls otherwise now: the graph works, but the old name may be given to something else one day.</summary>
+    void WarnOfNames()
+    {
+        void WarnOfName(uint at, string name, string now)
+        {
+            if (now != name) told.Warnings.Add(Problem.Of(f.Name, at, $"{name} is called {now} now") with { IsWarning = true, Repair = Repair.UseNewName, NewName = now });
+        }
+        if (f.Kind == FunctionKind.Handler && api.Event(f.Event) is { } e) WarnOfName(0, f.Event, e.Name);
+        foreach (var n in f.Nodes) WarnOfName(n.Id, n.Member, cat.NowCalled(n));
+    }
 
     void WarnOfWires()
     {

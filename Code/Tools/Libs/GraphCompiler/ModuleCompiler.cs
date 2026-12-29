@@ -48,6 +48,31 @@ sealed class Module(Catalog catalog, bool watched)
                 problems.Add(Problem.Of("", 0, $"variable {v.Name}: {e.Words}"));
             }
         }
+        foreach (var message in Catalog.File.Messages) LayMessage(message, problems);
+    }
+
+    /// <summary>The most values the VM passes at once.</summary>
+    public const int MostParams = 32;
+
+    void LayMessage(Message message, List<Problem> problems)
+    {
+        void Tell(FormattableString words) => problems.Add(Problem.Of("", 0, $"message {message.Name}: {words}"));
+        if (message.Params.Count > MostParams) Tell($"{message.Params.Count} values, more than the {MostParams} one can have");
+        foreach (var twice in message.Params.GroupBy(p => p.Name).Where(g => g.Count() > 1)) Tell($"two values called {twice.Key}");
+        var values = new List<ParamImage>();
+        foreach (var p in message.Params)
+        {
+            try { values.Add(Told(p)); }
+            catch (CompileError e) { Tell($"{p.Name}: {e.Words}"); }
+        }
+        Image.Messages.Add(new(message.Name, Signature(message.Params.Select(p => p.Type), ""), values));
+    }
+
+    /// <summary>A parameter as the image tells it to who gives it a value.</summary>
+    public ParamImage Told(Param p)
+    {
+        var t = Type(p.Type);
+        return new(p.Name, (uint)t.Size, p.Default == null ? null : Initial(t, p.Default));
     }
 
     int size, align = 1;
@@ -77,7 +102,7 @@ sealed class Module(Catalog catalog, bool watched)
         return variable;
     }
 
-    /// <summary>What a variable starts as. Its text is named where it goes, in the strings: the VM copies it for each instance.</summary>
+    /// <summary>What a variable starts as, or a parameter is. Its text is named where it goes, in the strings: the VM copies it for each instance.</summary>
     byte[] Initial(TypeInfo t, JsonNode value)
     {
         var texts = new List<(int At, string Text)>();
@@ -107,7 +132,7 @@ sealed class Module(Catalog catalog, bool watched)
     public static string Signature(IEnumerable<string> types, string result) => string.Join(",", types) + ":" + result;
 
     /// <summary>A value of t as JSON gives it, laid out as t is: a number, a bool, an enum's name, an array or object of a
-    /// record's fields. Text is left zero, and added to <paramref name="texts"/> with where it goes.</summary>
+    /// record's fields, a UUID's text for a record of its bytes. Text is left zero, and added to <paramref name="texts"/> with where it goes.</summary>
     public byte[] Bytes(TypeInfo t, JsonNode? v, List<(int At, string Text)> texts, uint node = 0)
     {
         var b = new byte[t.Size];
@@ -143,6 +168,7 @@ sealed class Module(Catalog catalog, bool watched)
                         Write(b.Slice(fl.Offset, ft.Size), at + fl.Offset, ft, x, texts, node);
                     }
                     break;
+                case TypeKind.Record when t.Size == UuidSize && v.GetValueKind() == JsonValueKind.String: Uuid(v.GetValue<string>()).TryWriteBytes(b, bigEndian: true, out _); break;
                 // Nothing, as an editor may write it for what has no value in a file: a handle's or a list's.
                 default:
                     if (v is not (JsonArray { Count: 0 } or JsonObject { Count: 0 }) && (v.GetValueKind() != JsonValueKind.Number || Number(v) != 0)) throw new FormatException();
@@ -159,6 +185,11 @@ sealed class Module(Catalog catalog, bool watched)
         }
     }
 
+    const int UuidSize = 16;
+
+    /// <summary>The UUID of a text, which may have a scheme before it, as "uid://", or be empty for none.</summary>
+    static Guid Uuid(string text) => text.Length == 0 ? default : Guid.Parse(text[(text.LastIndexOf('/') + 1)..]);
+
     /// <summary>A number or an enum's name as a whole number of t's size: one that no such number holds overflows. An
     /// unsigned one may be written as the negative number of the same bits. A fraction is cut off.</summary>
     static Int128 Whole(TypeInfo t, JsonNode v)
@@ -170,6 +201,7 @@ sealed class Module(Catalog catalog, bool watched)
             int member = t.Members.FindIndex(m => m.Name == name);
             whole = member >= 0 ? t.Members[member].Value : throw new FormatException();
         }
+        else if (v is JsonValue number && number.TryGetValue(out long small)) whole = small;
         else if (v.GetValueKind() != JsonValueKind.Number || !Int128.TryParse(v.ToJsonString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out whole))
         {
             whole = checked((Int128)Number(v));
@@ -182,7 +214,7 @@ sealed class Module(Catalog catalog, bool watched)
     {
         JsonValueKind.True => 1,
         JsonValueKind.False => 0,
-        JsonValueKind.Number => double.Parse(v.ToJsonString(), CultureInfo.InvariantCulture),
+        JsonValueKind.Number => v.AsValue().TryGetValue(out double number) ? number : double.Parse(v.ToJsonString(), CultureInfo.InvariantCulture),
         _ => throw new FormatException(),
     };
 

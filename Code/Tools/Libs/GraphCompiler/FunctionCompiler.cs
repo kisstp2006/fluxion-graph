@@ -17,6 +17,20 @@ readonly record struct Slot(int Offset, bool Const)
 /// node that runs gave.</summary>
 readonly record struct Val(Slot Slot, TypeInfo Type, bool Changes = false);
 
+/// <summary>What an instruction works with: a place in the frame, a place in the code, or a number.</summary>
+readonly struct Operand
+{
+    public Slot? Slot { get; private init; }
+    public Label? Label { get; private init; }
+    public uint Number { get; private init; }
+
+    public static implicit operator Operand(Val v) => new() { Slot = v.Slot };
+    public static implicit operator Operand(Slot s) => new() { Slot = s };
+    public static implicit operator Operand(Label l) => new() { Label = l };
+    public static implicit operator Operand(uint number) => new() { Number = number };
+    public static implicit operator Operand(int number) => new() { Number = checked((uint)number) };
+}
+
 sealed class Label
 {
     public int Pc = -1;
@@ -26,7 +40,11 @@ sealed class Label
 /// <summary>Where a run goes when it reaches a pin no link leaves: a jump back to <paramref name="Within"/>, the sequence or
 /// loop it is in, or a return. <paramref name="Outer"/> is where that one goes on in turn, <paramref name="Leave"/> where a loop
 /// goes on that is left.</summary>
-sealed record Cont(int Id, Label? Target, uint Within = 0, Cont? Outer = null, Label? Leave = null);
+sealed record Cont(int Id, Label? Target, uint Within = 0, Cont? Outer = null, Label? Leave = null)
+{
+    /// <summary>What a return from inside of it has to do first.</summary>
+    public Action? Close { get; init; }
+}
 
 sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileResult told)
 {
@@ -35,8 +53,10 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
     const int MostCode = 1 << 19;
     /// <summary>The most bytes of values a function may have at once: the VM takes no larger frame.</summary>
     const int MostValues = 1 << 18;
-    /// <summary>The most arguments the VM passes.</summary>
-    const int MostParams = 32;
+    /// <summary>How often a node is gone over once a problem was found: on some ways to it more may be wrong than on others, but no
+    /// code is kept, so not on each of thousands.</summary>
+    const int MostTimesInVain = 8;
+    const int MostParams = Module.MostParams;
 
     readonly Catalog cat = m.Catalog;
     readonly ApiDescription api = m.Catalog.Api;
@@ -45,10 +65,10 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
     readonly List<uint> code = [];
     readonly List<int> valueOperands = [];
     readonly List<byte> constants = [];
-    readonly Dictionary<string, int> constantAt = [];
+    readonly Dictionary<(string Bytes, ulong Few, int Size, int Align), int> constantAt = [];
     int valueSize;
     readonly Dictionary<End, Val> outputs = [], memo = [];
-    readonly Dictionary<(uint, string, int), Label> labels = [];
+    readonly Dictionary<(uint, string, int), Label> labels = new(f.Nodes.Count);
     readonly Dictionary<string, Val> locals = [];
     /// <summary>What is left to compile, the next on top: a node's ways on are put here and not gone into, so a run of
     /// thousands of nodes needs no deeper stack than one of two.</summary>
@@ -56,6 +76,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
     readonly HashSet<(uint, string)> tellings = [];
     readonly HashSet<Link> toldWires = [];
     readonly HashSet<uint> toldNodes = [];
+    readonly Dictionary<uint, int> inVain = [];
     uint node, lineNode;
     int conts = 1;
     TypeInfo? result;
@@ -69,11 +90,11 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
     TypeInfo Type(string name) => m.Type(name, node);
 
     /// <summary>A problem, told once however often the node is compiled.</summary>
-    void Tell(uint at, FormattableString words, string? pin = null, Link? wire = null, Repair repair = Repair.None)
+    void Tell(uint at, FormattableString words, string? pin = null, Link? wire = null, Repair repair = Repair.None, string? newName = null)
     {
         if (wire is { } l) toldWires.Add(l);
         toldNodes.Add(at);
-        var problem = Problem.Of(f.Name, at, words) with { Pin = pin, Wire = wire, Repair = repair };
+        var problem = Problem.Of(f.Name, at, words) with { Pin = pin, Wire = wire, Repair = repair, NewName = newName };
         if (tellings.Add((at, problem.Message))) told.Problems.Add(problem);
     }
 
@@ -93,6 +114,12 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
     {
         cat.Index(f);
         try { return CompileIndexed(); }
+        // A fault of the compiler's own, or a graph of a kind nobody thought of: told as the graph's problems are.
+        catch (Exception e) when (e is not CompileError and not OutOfMemoryException)
+        {
+            Tell(node, $"the compiler cannot make this: {e.Message}");
+            return null;
+        }
         finally { cat.Forget(); }
     }
 
@@ -129,10 +156,14 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
         }
         flow = new(cat, f, nodes, entries[0]);
         var slots = new List<Val>();
+        var named = new List<ParamImage>();
         foreach (var p in ps)
         {
             var v = Alloc(TypeOrTell(p.Type, p.Name));
             slots.Add(v);
+            if (v.Type != Module.Unknown)
+                try { named.Add(m.Told(p)); }
+                catch (CompileError e) { Tell(0, $"{p.Name}: {e.Words}"); }
             if (!outputs.TryAdd(new(entries[0].Id, p.Name), v)) Tell(0, $"takes two values called {p.Name}");
         }
         LayLocals();
@@ -159,9 +190,14 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             if (l.Pc < 0 && l.Patches.Count > 0) throw new InvalidOperationException("a jump to nowhere");
         foreach (int i in valueOperands) code[i] += (uint)shift;
         WriteSockets(shift);
-        return new(f.Name, Module.Signature(ps.Select(p => p.Type), res), f.Kind == FunctionKind.Handler ? ImageFormat.FunctionHandler : 0, ev,
-                   [.. code], (uint)frame, [.. constants],
-                   [.. slots.Select(s => ((uint)(s.Slot.Offset + shift), (uint)s.Type.Size))], (uint)(result?.Size ?? 0));
+        uint flags = f.Kind switch
+        {
+            FunctionKind.Handler => ImageFormat.FunctionHandler,
+            FunctionKind.Function when f.Connectable => ImageFormat.FunctionConnectable,
+            _ => 0,
+        };
+        return new(f.Name, Module.Signature(ps.Select(p => p.Type), res), flags, ev, [.. code], (uint)frame, [.. constants],
+                   [.. slots.Select(s => ((uint)(s.Slot.Offset + shift), (uint)s.Type.Size))], (uint)(result?.Size ?? 0)) { Named = named };
     }
 
     void LayLocals()
@@ -208,7 +244,11 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
     /// <summary>Bytes in the constants, shared with an equal one unless they are a local's, which code changes.</summary>
     Slot Constant(byte[] bytes, int align, bool shared = true)
     {
-        string key = Convert.ToHexString(bytes) + "/" + align;
+        // Nearly all are a number: no text is made to look for one.
+        ulong few = 0;
+        if (bytes.Length <= sizeof(ulong))
+            foreach (byte b in bytes) few = few << 8 | b;
+        var key = (bytes.Length <= sizeof(ulong) ? "" : Convert.ToHexString(bytes), few, bytes.Length, align);
         if (shared && constantAt.TryGetValue(key, out int at)) return new(at, true);
         align = Math.Clamp(Math.Max(align, bytes.Length >= 8 ? 8 : bytes.Length >= 4 ? 4 : 1), 1, 16);
         while (constants.Count % align != 0) constants.Add(0);
@@ -247,27 +287,33 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
         lineNode = node;
     }
 
-    void Op(Op op, params ReadOnlySpan<object> operands)
+    /// <summary>The operations that are there for each of the VM's numbers, by their name without it: "add" and F32.</summary>
+    static readonly Dictionary<(string Name, Sc Of), Op> OpsOf =
+        (from op in Enum.GetValues<Op>()
+         from of in Enum.GetValues<Sc>()
+         where op.ToString().EndsWith(of.ToString())
+         select (Key: (op.ToString()[..^of.ToString().Length].ToLowerInvariant(), of), op)).ToDictionary(x => x.Key, x => x.op);
+
+    static Op OpOf(string name, Sc of) => OpsOf[(name, of)];
+
+    void Op(Op op, params ReadOnlySpan<Operand> operands)
     {
         Line();
         code.Add((uint)op);
         foreach (var o in operands)
-            switch (o)
+        {
+            if (o.Slot is { } slot)
             {
-                case Val v: Operand(v.Slot); break;
-                case Slot s: Operand(s); break;
-                case Label l:
-                    if (l.Pc < 0) l.Patches.Add(code.Count);
-                    code.Add((uint)Math.Max(l.Pc, 0));
-                    break;
-                default: code.Add(Convert.ToUInt32(o)); break;
+                if (!slot.Const) valueOperands.Add(code.Count);
+                code.Add((uint)slot.Offset);
             }
-    }
-
-    void Operand(Slot s)
-    {
-        if (!s.Const) valueOperands.Add(code.Count);
-        code.Add((uint)s.Offset);
+            else if (o.Label is { } label)
+            {
+                if (label.Pc < 0) label.Patches.Add(code.Count);
+                code.Add((uint)Math.Max(label.Pc, 0));
+            }
+            else code.Add(o.Number);
+        }
     }
 
     void Bind(Label l)
@@ -346,6 +392,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             Op(Graph.Op.Jmp, there);
             return;
         }
+        if (toldNodes.Count > 0 && (inVain[id] = inVain.GetValueOrDefault(id) + 1) > MostTimesInVain) return;
         var here = labels[(id, entered, k.Id)] = new Label();
         Bind(here);
         node = id;
@@ -388,6 +435,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             {
                 Val? v = result == null ? null : Input(n, "value", result);
                 Ran(n);
+                for (var within = k; within != null; within = within.Outer) within.Close?.Invoke();
                 Return(v);
                 break;
             }
@@ -419,7 +467,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             {
                 var field = api.Field(n.Member)!.Value;
                 var t = Type(field.Type);
-                object of = Of(n);
+                var of = Of(n);
                 var v = Input(n, "value", t);
                 Ran(n);
                 Op(Graph.Op.SetF, Import(field), of, v);
@@ -427,11 +475,51 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
                 Then(() => Chain(n, "then", k));
                 break;
             }
+            case "script.set":
+            {
+                var field = api.FieldOfScript(n.Member)!;
+                var of = ThingOf(n);
+                var v = Input(n, "value", Type(field.Type));
+                Ran(n);
+                CallOf(field.Setter, [of, v]);
+                Give(n, "value", v);
+                Then(() => Chain(n, "then", k));
+                break;
+            }
+            case "send":
+            {
+                var e = api.Event(n.Member)!;
+                List<Val> given = [ThingOf(n)];
+                if (e.Payload.Length > 0) given.Add(Input(n, "payload", Type(e.Payload)));
+                Ran(n);
+                CallOf(e.Send, given);
+                Then(() => Chain(n, "then", k));
+                break;
+            }
+            case "list.add" or "list.remove":
+            {
+                var list = ListOf(n);
+                var (of, item) = (Input(n, "list", Type(list.Type)), Input(n, "item", Type(list.Item)));
+                Ran(n);
+                var had = CallOf(list.Function(n.Kind == "list.add" ? ListInfo.Add : ListInfo.Remove), [of, item]);
+                if (n.Kind == "list.remove" && had is { } was) Give(n, "value", Cast(was, Type(api.Bool)));
+                Then(() => Chain(n, "then", k));
+                break;
+            }
             case "component.add" or "component.remove":
             {
-                object of = Of(n);
+                var of = Of(n);
                 Ran(n);
                 Op(n.Kind == "component.add" ? Graph.Op.AddC : Graph.Op.DropC, ImportComponent(n), of);
+                Then(() => Chain(n, "then", k));
+                break;
+            }
+            case "message.say":
+            {
+                int message = cat.File.Messages.FindIndex(message => message.Name == n.Member);
+                var given = cat.Callee(n).Params.Select(p => Input(n, p.Name, Type(p.Type), p.Default)).ToList();
+                Ran(n);
+                Op(Graph.Op.Say, [message, given.Count, .. given]);
                 Then(() => Chain(n, "then", k));
                 break;
             }
@@ -439,7 +527,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             {
                 var e = api.Event(n.Member)!;
                 uint im = m.Import(ImportKind.Event, e.Name, e.Payload);
-                object payload = e.Payload.Length > 0 ? Input(n, "payload", Type(e.Payload)) : ImageFormat.None;
+                Operand payload = e.Payload.Length > 0 ? Input(n, "payload", Type(e.Payload)) : ImageFormat.None;
                 Ran(n);
                 Op(Graph.Op.Emit, im, payload);
                 Then(() => Chain(n, "then", k));
@@ -476,7 +564,7 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
                 var e = api.Event(n.Member)!;
                 uint im = m.Import(ImportKind.Event, e.Name, e.Payload);
                 bool limited = nodes.Into(n.Id, "seconds") != null || n.Values.GetValueOrDefault("seconds") != null;
-                object seconds = limited ? Input(n, "seconds", Type(api.Float)) : ImageFormat.None;
+                Operand seconds = limited ? Input(n, "seconds", Type(api.Float)) : ImageFormat.None;
                 Val? payload = flow!.IsRead(new(n.Id, "payload")) || m.Watched && e.Payload.Length > 0 ? Output(n, "payload", Type(e.Payload)) : null;
                 var (came, late) = (Alloc(Type(api.Bool)), new Label());
                 Ran(n);
@@ -530,28 +618,25 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
             case "flow.for":
             {
                 var it = Type(api.Int);
-                if (Class(it) != Sc.I32) throw Error($"a loop's index is {it.Name}, not a 32-bit integer");
                 var (from, to) = (Input(n, "from", it), Input(n, "to", it));
                 Ran(n);
-                var index = Output(n, "index", it);
-                var end = Alloc(it);
-                // The end first: it may be read from the index this loop had before.
-                Move(end, to);
-                Move(index, from);
-                var (head, step, exit) = (new Label(), new Label(), new Label());
-                Bind(head);
-                var more = Alloc(Type(api.Bool));
-                Op(Graph.Op.LtI32, more, index, end);
-                Op(Graph.Op.Jf, more, exit);
-                Seen(n, "index", index);
-                Then(() => Chain(n, "body", new Cont(conts++, step, n.Id, k, exit)), () =>
+                Count(n, k, from, to, null, null);
+                break;
+            }
+            case "flow.for_each":
+            {
+                var list = ListOf(n);
+                var of = Input(n, "list", Type(list.Type));
+                Ran(n);
+                // What the loop does to the list is no matter of its own.
+                if (api.Function(list.Function(ListInfo.Taken)) != null) of = CallOf(list.Function(ListInfo.Taken), [of])!.Value;
+                // Empty for who reads it after a loop without a turn.
+                var item = Type(list.Item);
+                if (flow!.IsRead(new(n.Id, "item"))) Move(Output(n, "item", item), new(Constant(new byte[item.Size], item.Alignment), item));
+                var count = Cast(CallOf(list.Function(ListInfo.Count), [of])!.Value, Type(api.Int));
+                Count(n, k, Whole(Sc.I32, 0), count, index => Give(n, "item", Cast(CallOf(list.Function(ListInfo.At), [of, index])!.Value, item)), () =>
                 {
-                    node = n.Id;
-                    Bind(step);
-                    Op(Graph.Op.AddI32, index, index, Whole(Sc.I32, 1));
-                    Op(Graph.Op.Jmp, head);
-                    Bind(exit);
-                    Chain(n, "then", k);
+                    if (api.Function(list.Function(ListInfo.Done)) != null) CallOf(list.Function(ListInfo.Done), [of]);
                 });
                 break;
             }
@@ -580,19 +665,62 @@ sealed partial class FunctionCompiler(Module m, Function f, uint index, CompileR
         }
     }
 
+    /// <summary>A loop's body once for each number from the first up to the last, which is left out.</summary>
+    /// <param name="begin">What each turn begins with.</param>
+    /// <param name="close">What is done once the loop is over, whichever way it is left.</param>
+    void Count(Node n, Cont k, Val from, Val to, Action<Val>? begin, Action? close)
+    {
+        var it = Type(api.Int);
+        if (Class(it) != Sc.I32) throw Error($"a loop's index is {it.Name}, not a 32-bit integer");
+        var index = Output(n, "index", it);
+        var end = Alloc(it);
+        // The end first: it may be read from the index this loop had before.
+        Move(end, to);
+        Move(index, from);
+        var (head, step, exit) = (new Label(), new Label(), new Label());
+        Bind(head);
+        var more = Alloc(Type(api.Bool));
+        Op(Graph.Op.LtI32, more, index, end);
+        Op(Graph.Op.Jf, more, exit);
+        begin?.Invoke(index);
+        Seen(n, "index", index);
+        Then(() => Chain(n, "body", new Cont(conts++, step, n.Id, k, exit) { Close = close }), () =>
+        {
+            node = n.Id;
+            Bind(step);
+            Op(Graph.Op.AddI32, index, index, Whole(Sc.I32, 1));
+            Op(Graph.Op.Jmp, head);
+            Bind(exit);
+            close?.Invoke();
+            Chain(n, "then", k);
+        });
+    }
+
+    /// <summary>The list a node works in.</summary>
+    ListInfo ListOf(Node n) => api.List(cat.WorkingType(f, n)) ?? throw Error($"no list is wired to it");
+
+    readonly Dictionary<Node, FormattableString?> faults = new(f.Nodes.Count);
+
     /// <summary>What is wrong with a node by what it names, whatever its pins are given; null for nothing.</summary>
-    FormattableString? Fault(Node n) => n.Kind switch
+    FormattableString? Fault(Node n) => faults.TryGetValue(n, out var known) ? known : faults[n] = FindFault(n);
+
+    FormattableString? FindFault(Node n) => n.Kind switch
     {
         _ when !cat.IsKnown(n.Kind) => $"a node of a kind this compiler does not know: {n.Kind}",
         _ when cat.Nodes.Find(n.Kind) is { Of.Count: > 0 } row && cat.WorkingType(f, n) is { Length: > 0 } type && api.Type(type) != null && !cat.Takes(row, type) =>
             $"{(row.Title.Length > 0 ? row.Title : row.Kind)} does not work on a {type}",
+        _ when cat.Nodes.Find(n.Kind) is { Of: ["list"] } && nodes.Into(n.Id, "list") == null => $"no list is wired to it",
         "call" when api.Function(n.Member) == null => $"the engine has no function called {n.Member}",
         "graph.call" when cat.File.Function(n.Member) == null => $"the graph has no function called {n.Member}",
         "graph.call" when cat.File.Function(n.Member)!.Kind != FunctionKind.Function => $"{n.Member} is the engine's to call",
-        "event.emit" or "event.wait" when api.Event(n.Member) == null => $"the engine has no event called {n.Member}",
+        "message.say" when cat.File.Message(n.Member) == null => $"the graph has no message called {n.Member}",
+        "send" when api.Event(n.Member) is { Send: "" } => $"{n.Member} cannot be sent to one thing",
+        "event.emit" or "event.wait" or "send" when api.Event(n.Member) == null => $"the engine has no event called {n.Member}",
         "var.get" or "var.set" when !m.Variables.ContainsKey(n.Member) => $"no variable called {n.Member}",
         "local.get" or "local.set" when !locals.ContainsKey(n.Member) => $"no local called {n.Member}",
         "component.get" or "component.set" => FieldFault(n),
+        "script.get" or "script.set" when api.FieldOfScript(n.Member) == null => $"no script has a value called {n.Member}",
+        "script.set" when !api.FieldOfScript(n.Member)!.CanSet => $"{n.Member} can only be read",
         "component.has" or "component.add" or "component.remove" when api.Component(n.Member) == null => $"the engine has no component called {n.Member}",
         _ => null,
     };

@@ -17,7 +17,7 @@ sealed partial class FunctionCompiler
     // ------------------------------------------------------------------ types
 
     /// <summary>What a value of a type is worked with in; None for what is no number and no bool.</summary>
-    static Sc Class(TypeInfo t) => (t.Kind, t.Size) switch
+    internal static Sc Class(TypeInfo t) => (t.Kind, t.Size) switch
     {
         (TypeKind.Bool, 1) => Sc.B,
         (TypeKind.Float, 4) => Sc.F32,
@@ -91,7 +91,7 @@ sealed partial class FunctionCompiler
         if (b == Sc.B)
         {
             var d = Alloc(to);
-            Op(Enum.Parse<Op>("Ne" + a), d, v, Zero(a));
+            Op(OpOf("ne", a), d, v, Zero(a));
             return d;
         }
         if (a == Sc.B) (v, a) = (To(v, a, Sc.I32), Sc.I32);
@@ -103,7 +103,7 @@ sealed partial class FunctionCompiler
     Val To(Val v, Sc from, Sc to)
     {
         var d = Alloc(ScalarType(to));
-        Op(Enum.Parse<Op>($"{from}To{to}"), d, v);
+        Op(OpOf(from switch { Sc.I32 => "i32to", Sc.I64 => "i64to", Sc.F32 => "f32to", Sc.F64 => "f64to", _ => "bto" }, to), d, v);
         return d;
     }
 
@@ -113,8 +113,8 @@ sealed partial class FunctionCompiler
     {
         Sc c = Class(to);
         int bits = 8 * to.Size;
-        if (to.IsSigned ? to.Size < SizeOf(c) : true) Op(Enum.Parse<Op>("Max" + c), v, v, Whole(c, to.IsSigned ? -(1L << bits - 1) : 0));
-        if (to.Size < SizeOf(c)) Op(Enum.Parse<Op>("Min" + c), v, v, Whole(c, (1L << (to.IsSigned ? bits - 1 : bits)) - 1));
+        if (to.IsSigned ? to.Size < SizeOf(c) : true) Op(OpOf("max", c), v, v, Whole(c, to.IsSigned ? -(1L << bits - 1) : 0));
+        if (to.Size < SizeOf(c)) Op(OpOf("min", c), v, v, Whole(c, (1L << (to.IsSigned ? bits - 1 : bits)) - 1));
         return v with { Type = to };
     }
 
@@ -141,19 +141,24 @@ sealed partial class FunctionCompiler
         }
         catch (CompileError e)
         {
-            Tell(e.Node, e.Words, pin, wire, wire == null ? Repair.None : Repair.TakeOffWire);
+            Tell(e.Node, e.Words, pin, wire, wire != null ? Repair.TakeOffWire : n.Values.ContainsKey(pin) ? Repair.PutBackValue : Repair.None);
             return Broken(want);
         }
     }
+
+    /// <summary>One for all: while an output is worked out, others are, on top of what is left of it.</summary>
+    readonly Stack<(End Output, bool Ready)> toWorkOut = new();
 
     /// <summary>The value nodes an output is worked out from, those they need first: so none asks for one that asks for
     /// another, thousands deep.</summary>
     void WorkOutBefore(End output)
     {
-        var open = new Stack<(End Output, bool Ready)>();
+        var open = toWorkOut;
+        int bottom = open.Count;
         open.Push((output, false));
-        while (open.TryPop(out var at))
+        while (open.Count > bottom)
         {
+            var at = open.Pop();
             if (nodes.Node(at.Output.Node) is not { } n || n.Kind == "local.get" || !cat.IsPure(n) || memo.ContainsKey(at.Output) || flow!.IsInRing(n)) continue;
             if (at.Ready) Value(at.Output);
             else
@@ -253,20 +258,30 @@ sealed partial class FunctionCompiler
                 var t = Type(n.Type);
                 var v = Input(n, "value", t);
                 var field = t.Fields.Find(fl => fl.Name == pin);
-                return v with { Slot = v.Slot.At(field.Offset), Type = Type(field.Type) };
+                return v with { Slot = v.Slot.At(field!.Offset), Type = Type(field.Type) };
             }
             case "call": return Call(n) ?? throw Error($"{n.Member} gives nothing");
             case "component.get":
             {
                 var field = api.Field(n.Member)!.Value;
-                object of = Of(n);
+                var of = Of(n);
                 var d = Alloc(Type(field.Type));
                 Op(Graph.Op.GetF, Import(field), of, d);
                 return d;
             }
+            case "script.get": return CallOf(api.FieldOfScript(n.Member)!.Getter, [ThingOf(n)]) ?? throw Error($"{n.Member} gives nothing");
+            case "list.count" or "list.at" or "list.has":
+            {
+                var list = ListOf(n);
+                List<Val> given = [Input(n, "list", Type(list.Type))];
+                if (n.Kind == "list.at") given.Add(Input(n, "index", Type(api.Int)));
+                if (n.Kind == "list.has") given.Add(Input(n, "item", Type(list.Item)));
+                string name = list.Function(n.Kind switch { "list.count" => ListInfo.Count, "list.at" => ListInfo.At, _ => ListInfo.Has });
+                return Cast(CallOf(name, given) ?? throw Error($"{name} gives nothing"), Type(pin == "value" && n.Kind == "list.at" ? list.Item : n.Kind == "list.has" ? api.Bool : api.Int));
+            }
             case "component.has":
             {
-                object of = Of(n);
+                var of = Of(n);
                 var d = Alloc(Type(api.Bool));
                 Op(Graph.Op.HasC, ImportComponent(n), of, d);
                 return d;
@@ -294,12 +309,15 @@ sealed partial class FunctionCompiler
     }
 
     /// <summary>The thing whose component a node is about; without a wire what SELF gives, which the VM knows by itself.</summary>
-    object Of(Node n)
+    Operand Of(Node n)
     {
         var handle = Type(api.Handle);
         if (handle.Size != 8) throw Error($"a handle that is not 8 bytes");
         return nodes.Into(n.Id, Catalog.Of) != null ? Input(n, Catalog.Of, handle) : ImageFormat.None;
     }
+
+    /// <summary>The same as a value, for a call.</summary>
+    Val ThingOf(Node n) => nodes.Into(n.Id, Catalog.Of) != null ? Input(n, Catalog.Of, Type(api.Handle)) : Given(n, Catalog.Of, Self());
 
     uint Import(ComponentField field) => m.Import(ImportKind.Field, field.Component.Name, field.Path + ":" + field.Type);
     uint ImportComponent(Node n) => m.Import(ImportKind.Component, api.Component(n.Member)!.Name, "");
@@ -310,7 +328,7 @@ sealed partial class FunctionCompiler
         var (ps, res) = cat.Callee(n);
         if (ps.Count > MostParams) throw Error($"{n.Member} takes {ps.Count} values, more than the {MostParams} a call can give");
         // A parameter left unset is given the default the API or the graph's function describes.
-        var args = ps.Select(p => Input(n, p.Name, Type(p.Type), p.Default)).ToList();
+        var args = ps.Select(p => IsOwnThing(n, p.Name) ? Given(n, p.Name, Self()) : Input(n, p.Name, Type(p.Type), p.Default)).ToList();
         Val? r = null;
         if (res.Length > 0) r = cat.IsPure(n) ? Alloc(Type(res)) : Output(n, "value", Type(res));
         if (r is { } to)
@@ -329,6 +347,9 @@ sealed partial class FunctionCompiler
         if (runs && r is { } gave) Seen(n, "value", gave);
         return r;
     }
+
+    /// <summary>Whether a method is told of no thing, neither by a wire nor by a value: it is of the one the graph is on.</summary>
+    bool IsOwnThing(Node n, string pin) => pin == Catalog.OfMethod && nodes.Into(n.Id, pin) == null && !n.Values.ContainsKey(pin) && cat.IsSelfUnlessWired(n, pin);
 
     static bool Overlap(Val a, Val b) =>
         a.Slot.Const == b.Slot.Const && a.Slot.Offset < b.Slot.Offset + b.Type.Size && b.Slot.Offset < a.Slot.Offset + a.Type.Size;

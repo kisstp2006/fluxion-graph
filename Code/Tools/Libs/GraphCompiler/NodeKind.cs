@@ -18,8 +18,10 @@ public enum SocketType
     Thing,
     /// <summary>Whatever is wired to it.</summary>
     Any,
-    /// <summary>That of what the node names: a variable, a local, a component's field.</summary>
+    /// <summary>That of what the node names: a variable, a local, a component's or a script's field.</summary>
     Member,
+    /// <summary>That of what is in the list the node works in.</summary>
+    Item,
     /// <summary>The type set on the node.</summary>
     OwnType,
     /// <summary>What the function the node is in gives; what the function it calls gives; what the event it names brings.</summary>
@@ -39,12 +41,15 @@ public enum SocketsFor
 }
 
 /// <summary>What the palette offers a node for each of.</summary>
-public enum OfferedFor { Itself, Nothing, Variables, Locals, Values, Conversions, Records, Functions, Fields, FieldsToSet, Components, GraphFunctions, Events }
+public enum OfferedFor { Itself, Nothing, Variables, Locals, Values, Conversions, Records, Functions, ScriptFields, ScriptFieldsToSet, Fields, FieldsToSet, Components, GraphFunctions, Messages, Sends, Events }
 
 public sealed record NodeSocket(string Name, SocketType Type)
 {
     /// <summary>The engine's type, for <see cref="SocketType.Named"/>.</summary>
     public string TypeName { get; init; } = "";
+    /// <summary>What it is called on the canvas, "{member}", "{field}" and "{type}" standing for what the node names. Its name is
+    /// what files call it.</summary>
+    public string Title { get; init; } = TitleOf(Name, Type);
     public SocketsFor Each { get; init; }
     /// <summary>A way that comes back to the node, which goes it again or leaves it: a loop's body.</summary>
     public bool Loops { get; init; }
@@ -55,6 +60,13 @@ public sealed record NodeSocket(string Name, SocketType Type)
     /// <summary>What it is while nothing is wired to it or set on it.</summary>
     public JsonNode? Default { get; init; }
     public string Doc { get; init; } = "";
+
+    static string TitleOf(string name, SocketType type) => (name, type) switch
+    {
+        ("in", SocketType.Run) => "Go",
+        ("then", SocketType.Run) => "Done",
+        _ => Catalog.InWords(name),
+    };
 }
 
 /// <summary>Something else that is set on a node, for an editor to ask for. "ways" is a number from 1 to 16 kept as the node's
@@ -78,8 +90,8 @@ public sealed record NodeKind(string Kind)
     public bool Common { get; init; }
     public string Doc { get; init; } = "";
     public OfferedFor For { get; init; }
-    /// <summary>What it may work in: "number", "whole", "float", "vector", "bool", "enum", "text", "any"; empty for one that
-    /// works in no type of its inputs'.</summary>
+    /// <summary>What it may work in: "number", "whole", "float", "vector", "bool", "enum", "text", "thing", "list", "any"; empty for one
+    /// that works in no type of its inputs'.</summary>
     public IReadOnlyList<string> Of { get; init; } = [];
     public IReadOnlyList<NodeSocket> In { get; init; } = [];
     public IReadOnlyList<NodeSocket> Out { get; init; } = [];
@@ -101,10 +113,10 @@ public sealed record NodeKind(string Kind)
     {
         [""] = SocketType.Working, ["run"] = SocketType.Run, ["bool"] = SocketType.Bool, ["int"] = SocketType.Int, ["long"] = SocketType.Long,
         ["float"] = SocketType.Float, ["double"] = SocketType.Double, ["text"] = SocketType.Text, ["thing"] = SocketType.Thing, ["any"] = SocketType.Any,
-        ["member"] = SocketType.Member, ["own type"] = SocketType.OwnType, ["own result"] = SocketType.OwnResult, ["result"] = SocketType.Result,
+        ["member"] = SocketType.Member, ["item"] = SocketType.Item, ["own type"] = SocketType.OwnType, ["own result"] = SocketType.OwnResult, ["result"] = SocketType.Result,
         ["payload"] = SocketType.Payload,
     };
-    static readonly string[] Classes = ["number", "whole", "float", "vector", "bool", "enum", "text", "any"];
+    static readonly string[] Classes = ["number", "whole", "float", "vector", "bool", "enum", "text", "thing", "list", "any"];
     static readonly string[] SettingTypes = ["ways", "cases", "pattern"];
 
     /// <summary>A row of a file. What is wrong with it is a <see cref="FormatException"/> that names the kind.</summary>
@@ -130,6 +142,7 @@ public sealed record NodeKind(string Kind)
         if (goesOn && !goesIn && kind != "entry") throw new FormatException("the run goes on from it, but not in");
         var working = inputs.Where(s => s.Type == SocketType.Working && s.Each == SocketsFor.Itself).ToList();
         if (of.Count > 0 != working.Count > 0) throw new FormatException(of.Count > 0 ? "\"of\" types no input has" : $"the input \"{working[0].Name}\" has no type, and the node no \"of\"");
+        if (!of.Contains("list") && inputs.Concat(outputs).Any(s => s.Type == SocketType.Item)) throw new FormatException("the \"item\" of a list, but it is not \"of\" one");
         if (of.Count == 0 && outputs.Any(s => s.Type == SocketType.Working && s.Each == SocketsFor.Itself)) throw new FormatException("an output without a type");
         return new(kind)
         {
@@ -161,14 +174,16 @@ public sealed record NodeKind(string Kind)
         var all = new List<NodeSocket>();
         foreach (var e in GraphFile.Items(row, side))
         {
-            Only(e, "name", "type", "each", "loops", "self", "optional", "default", "doc");
+            Only(e, "name", "type", "title", "each", "loops", "self", "optional", "default", "doc");
             string type = GraphFile.Str(e, "type"), name = GraphFile.Str(e, "name");
             var each = e.TryGetProperty("each", out _) ? Word<SocketsFor>(e, "each") : SocketsFor.Itself;
             if (name.Length > 0 == (each != SocketsFor.Itself)) throw new FormatException("a socket has a name, or is there for \"each\" of something");
             if (name.Length > 0 && all.Exists(s => s.Name == name)) throw new FormatException($"two sockets called {name}");
             bool isKnown = Types.TryGetValue(type, out var known);
-            all.Add(new(name, isKnown ? known : SocketType.Named)
+            var socket = new NodeSocket(name, isKnown ? known : SocketType.Named);
+            all.Add(socket with
             {
+                Title = GraphFile.Str(e, "title") is { Length: > 0 } title ? title : socket.Title,
                 TypeName = isKnown ? "" : type, Each = each, Loops = Is(e, "loops"), IsSelf = Is(e, "self"), IsOptional = Is(e, "optional"), Doc = GraphFile.Str(e, "doc"),
                 Default = e.TryGetProperty("default", out var set) ? JsonNode.Parse(set.GetRawText()) : null,
             });
@@ -176,7 +191,9 @@ public sealed record NodeKind(string Kind)
         return all;
     }
 
-    internal static List<string> Strings(JsonElement e, string name) => [.. GraphFile.Items(e, name).Select(x => x.GetString() ?? "")];
+    /// <summary>The texts of a list. None are one and the same list, so that records that hold it are the same.</summary>
+    internal static IReadOnlyList<string> Strings(JsonElement e, string name) =>
+        GraphFile.Items(e, name).Select(x => x.GetString() ?? "").ToArray() is { Length: > 0 } texts ? texts : [];
 
     internal static bool Is(JsonElement e, string name) => e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.True;
 

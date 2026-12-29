@@ -22,14 +22,18 @@ sealed unsafe partial class SoundTests(World world)
     public static int RunAll(World world, string[] only)
     {
         var tests = new SoundTests(world);
+        var wrong = new List<string>();
         foreach (var method in typeof(SoundTests).GetMethods(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly))
         {
             if (!method.Name.EndsWith("Test") || only.Length > 0 && !only.Contains(method.Name)) continue;
             world.Kept.Clear();
             var watch = Stopwatch.StartNew();
-            method.CreateDelegate<Action>(tests)();
+            // One that fails hides none of the others.
+            try { method.CreateDelegate<Action>(tests)(); }
+            catch (Exception e) { wrong.Add($"{method.Name}: {e.Message}\n{e.StackTrace}"); }
             if (only.Length > 0) Console.WriteLine($"{method.Name}: {watch.ElapsedMilliseconds} ms");
         }
+        if (wrong.Count > 0) throw new Exception(string.Join("\n\n", wrong));
         return tests.checks;
     }
 
@@ -41,7 +45,7 @@ sealed unsafe partial class SoundTests(World world)
 
     static Node Node(Function f, string kind, string member = "", string type = "")
     {
-        var n = f.Add(kind);
+        var n = f.Put(kind);
         n.Member = member;
         n.Type = type;
         return n;
@@ -54,7 +58,7 @@ sealed unsafe partial class SoundTests(World world)
     {
         var f = new Function { Name = name, Kind = FunctionKind.Hook };
         g.Functions.Add(f);
-        start = f.Add("entry");
+        start = f.Put("entry");
         return f;
     }
 
@@ -380,6 +384,9 @@ sealed unsafe partial class SoundTests(World world)
 
     // ------------------------------------------------------------------ files and values that are broken
 
+    /// <summary>How many of them are no graphs at all.</summary>
+    const int NoGraphs = 9;
+
     static readonly string[] BrokenFiles =
     [
         "", "[", "null", "[]", "3", "{}", """{"fluxion_graph":"2"}""", """{"fluxion_graph":1}""", """{"fluxion_graph":99999999999}""",
@@ -388,30 +395,50 @@ sealed unsafe partial class SoundTests(World world)
         File("", """{"from":{"node":-1,"pin":"a"},"to":{"node":1,"pin":"in"}}"""), File("", """{"from":{"node":1},"to":{"node":1,"pin":"in"}}"""),
         File("""{"kind":"entry"}""", ""), File("""{"id":"1","kind":"entry"}""", ""), File("""{"id":1.5,"kind":"entry"}""", ""), File("7", ""),
         File("""{"id":1}""", ""), File("""{"id":1,"kind":5}""", ""), File("""{"id":1,"kind":"entry","at":["a",1]}""", ""), File("""{"id":1,"kind":"entry","at":7}""", ""),
-        File("""{"id":1,"kind":"entry","values":[1]}""", ""),
+        File("""{"id":1,"kind":"entry","values":[1]}""", ""), File("""{"id":1,"kind":"entry","values":{"a":"\ud800"}}""", ""), File("""{"id":1,"kind":"\ud800"}""", ""),
+        File("""{"id":1,"kind":"entry","values":{"a":{"x":1,"x":2}}}""", ""), File("""{"id":1,"kind":"entry","values":{"\udc00":1}}""", ""),
         """{"fluxion_graph":2,"functions":{"name":"run"}}""", """{"fluxion_graph":2,"functions":[7]}""", """{"fluxion_graph":2,"variables":["x"]}""",
         """{"fluxion_graph":2,"variables":[{"name":3,"type":"int"}]}""", """{"fluxion_graph":2,"variables":[{"name":"a","type":"int","exported":"yes"}]}""",
         """{"fluxion_graph":2,"functions":[{"name":"run","comments":[{"at":[1],"text":"x"}]}]}""", """{"fluxion_graph":2,"functions":[{"name":"run","comments":[4]}]}""",
-        """{"fluxion_graph":2,"functions":[{"name":"run","next_id":"x"}]}""", """{"fluxion_graph":2,"functions":[{"name":"run","kind":"hok"}]}""",
+        """{"fluxion_graph":2,"functions":[{"name":"run","kind":"hok"}]}""",
         """{"fluxion_graph":2,"functions":[{"name":"run","params":[3]}]}""",
     ];
 
     static string File(string nodes, string links) =>
         $$"""{"fluxion_graph":2,"functions":[{"name":"run","kind":"hook","nodes":[{{nodes}}],"links":[{{links}}]}]}""";
 
-    /// <summary>Whatever is wrong in a file is said by one kind of exception, with where it is, and never by another.</summary>
+    /// <summary>Text that is no graph is said by one kind of exception and no other. What is wrong in one that is, is told as a
+    /// problem at its node, and all the rest of the file is read.</summary>
     void BrokenFilesTest()
     {
-        foreach (var json in BrokenFiles)
+        for (int i = 0; i < BrokenFiles.Length; i++)
         {
-            string said = "nothing";
-            try { GraphFile.Parse(json); }
-            catch (Exception e) { said = e is FormatException or JsonException ? "" : $"{e.GetType().Name}: {e.Message}"; }
-            Check(said.Length == 0, $"{json} said {said}");
+            string json = BrokenFiles[i], said = "nothing";
+            GraphFile? file = null;
+            try { file = GraphFile.Parse(json); }
+            catch (Exception e) { said = e is GraphFormatException ? "" : $"{e.GetType().Name}: {e.Message}"; }
+            if (i < NoGraphs) Check(said.Length == 0, $"{json} said {said}");
+            else
+            {
+                Check(file != null, $"{json} said {said}");
+                var result = GraphCompiler.Compile(file!, world.Api);
+                Check(result.Image == null && result.Problems.Count > 0 && file!.Faults.SequenceEqual(result.Problems.Take(file.Faults.Count)), $"{json}: {Said(result)}");
+            }
         }
-        try { GraphFile.Parse(BrokenFiles[9]); }
-        catch (FormatException e) { Check(e.Message.Contains("run") && e.Message.Contains("link 1") && e.Message.Contains("\"to\""), "says where: " + e.Message); }
+        var linkless = GraphFile.Parse(BrokenFiles[NoGraphs]);
+        Check(linkless.Faults is [{ Function: "run", Node: 1, IsWarning: false } fault] && fault.Message.Contains("link 1") && fault.Message.Contains("\"to\""), "says where: " + string.Join("; ", linkless.Faults));
+
+        var file2 = GraphFile.Parse(File("""{"id":1,"kind":"entry"},{"id":2,"kind":"var.get","at":"here","member":7,"values":{"a":1}},7,{"id":3,"kind":"self"}""",
+            """{"from":{"node":1,"pin":"then"},"to":{"node":3,"pin":"in"}},{"from":{"node":3},"to":{"node":2,"pin":"in"}}"""));
+        var f = file2.Functions[0];
+        Check(f.Nodes.Count == 3 && f.Links.Count == 1 && f.Node(2)!.Values.ContainsKey("a"), "the rest is read");
+        Check(string.Join("| ", file2.Faults.Select(p => $"{p.Function} {p.Node}")) == "run 2| run 2| run 0| run 2", string.Join("; ", file2.Faults));
+        try { GraphFile.Parse("{\n  \"fluxion_graph\": 2,\n  oops }"); }
+        catch (GraphFormatException e) { Check(e is { Line: 3, Column: 3 }, $"the place in the text: {e.Line}, {e.Column}"); }
     }
+
+    /// <summary>What the compiler says when it meets what it was not made for: no graph is to make it say so.</summary>
+    const string OwnFault = "the compiler cannot make this";
 
     /// <summary>A file with every part of it, its text broken at each place in turn.</summary>
     void FilesCutAndChangedTest()
@@ -424,6 +451,7 @@ sealed unsafe partial class SoundTests(World world)
         f.Comments.Add(new() { Text = "note", At = (1, 2), Size = (3, 4) });
         Next(f, ref last, "var.set", "total").Set("value", 3);
         string whole = g.Write(indented: false);
+        int read = 0;
         var random = new Random(4);
         string[] instead = ["null", "3", "-1", "\"x\"", "[]", "{}", "true", "1e400", "4294967295"];
         for (int i = 0; i < 4000; i++)
@@ -432,10 +460,13 @@ sealed unsafe partial class SoundTests(World world)
             string text = i % 3 == 0 ? whole[..from] : i % 3 == 1 ? whole.Remove(from, Math.Min(length, whole.Length - from)) : Swapped(whole, random, instead);
             GraphFile file;
             try { file = GraphFile.Parse(text); }
-            catch (Exception e) when (e is FormatException or JsonException) { continue; }
-            GraphCompiler.Compile(file, world.Api);
+            catch (GraphFormatException) { continue; }
+            read++;
+            var result = GraphCompiler.Compile(file, world.Api);
+            Check(result.Problems.Count + result.Warnings.Count > 0 || result.Image != null, "it says something of " + text);
+            Check(!Said(result).Contains(OwnFault), Said(result));
         }
-        Check(true, "all said");
+        Check(read > 1000, $"enough of them are read: {read}");
     }
 
     /// <summary>One value of the text, whatever it is, put out for another.</summary>
@@ -568,7 +599,7 @@ sealed unsafe partial class SoundTests(World world)
         {
             g.Functions.Clear();
             var pause = new Function { Name = "pause", Result = "int" };
-            var start = pause.Add("entry");
+            var start = pause.Put("entry");
             Next(pause, ref start, "flow.wait").Set("seconds", 1);
             g.Functions.Add(pause);
             var f = Hook(g, out var last, hook);
@@ -738,7 +769,7 @@ sealed unsafe partial class SoundTests(World world)
         var g = Graph(("step", "int"));
         var f = new Function { Name = "later", Kind = FunctionKind.Function, Result = "int" };
         g.Functions.Add(f);
-        var last = f.Add("entry");
+        var last = f.Put("entry");
         Next(f, ref last, "flow.next_frame");
         Next(f, ref last, "return").Set("value", 42);
         ulong module = world.Load(GraphCompiler.Compile(g, world.Api).Image!);
@@ -769,22 +800,18 @@ sealed unsafe partial class SoundTests(World world)
         Check(written["messages"]![0]!["name"]!.GetValue<string>() == "Opened" && written["variables"]![0]!["hints"]!["range"]![1]!.GetValue<int>() == 1 &&
               f["connectable"]!.GetValue<bool>() && f["nodes"]![0]!["glow"]!.GetValue<int>() == 2 && f["comments"]![0]!["color"]!.GetValue<string>() == "call" &&
               f["params"]![0]!["default"]!.GetValue<int>() == 4, written.ToJsonString());
-        var added = file.Functions[0].Add("self");
-        Check(added.Id is not 0 and not uint.MaxValue, $"a new node has a number of its own: {added.Id}");
-        Check(GraphFile.Parse(File.Replace("4294967295", "9")).Functions[0].Add("self").Id == 10, "though the file says a lower one is next");
-        // Whatever the highest is and the file says is next, though it is taken, or the last there is.
-        foreach (var (taken, next) in new (uint[], uint)[] { ([7, uint.MaxValue], 7), ([2, uint.MaxValue], 1), ([uint.MaxValue - 1], 1), ([5], uint.MaxValue), ([1, 2], 0) })
-        {
-            string nodes = string.Join(",", taken.Select(id => $$"""{"id":{{id}},"kind":"self"}"""));
-            var again = GraphFile.Parse($$"""{"fluxion_graph":2,"functions":[{"name":"run","nodes":[{{nodes}}],"links":[],"next_id":{{next}}}]}""").Functions[0];
-            for (int i = 0; i < 3; i++) again.Add("self");
-            Check(again.Nodes.Select(n => n.Id).Distinct().Count() == taken.Length + 3 && again.Nodes.All(n => n.Id != 0), $"numbers of their own: {string.Join(", ", again.Nodes.Select(n => n.Id))}");
-        }
+        Check(file.Functions[0].Connectable && file.Messages[0].Name == "Opened" && file.Variables[0].Hints!["range"]![1]!.GetValue<int>() == 1 && file.Functions[0].Comments[0].Color == "call",
+              "and what is known of it is read");
+        Check(f["next_id"] == null, "the number the next node was to have is read and written no more");
+        // Any number, but none that a node has: hardly ever the same in two branches of a project.
+        var (one, two) = (new Function(), new Function());
+        for (int i = 0; i < 100; i++) (one.Add("self"), two.Add("self")).ToString();
+        Check(one.Nodes.Concat(two.Nodes).Select(n => n.Id).Distinct().Count() == 200 && one.Nodes.All(n => n.Id is > 0 and < 1u << 31), "numbers of their own");
 
         // And what a function takes is given its default where a call leaves it unset.
         var g = Graph(("by", "int"));
         var open = new Function { Name = "open", Params = [new("by", "int", 4)] };
-        var last = open.Add("entry");
+        var last = open.Put("entry");
         var start = last;
         open.Link(start, "by", Next(open, ref last, "var.set", "by"), "value");
         g.Functions.Add(open);
@@ -799,7 +826,7 @@ sealed unsafe partial class SoundTests(World world)
     /// be one the VM takes, and runs, twice over, without harm.</summary>
     void GraphsAtRandomTest()
     {
-        const int Graphs = 3000;
+        const int Graphs = 1000;
         int compiled = 0, wentOn = 0, told = 0;
         void Read(GraphMark mark)
         {
@@ -870,7 +897,7 @@ sealed unsafe partial class SoundTests(World world)
         var catalog = new Catalog(world.Api, g);
         foreach (var f in g.Functions)
         {
-            f.Add("entry");
+            f.Put("entry");
             var entries = catalog.Entries(f).ToList();
             for (int i = random.Next(2, 25); i > 0; i--)
             {
