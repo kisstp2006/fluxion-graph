@@ -67,7 +67,12 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
     /// <summary>Whether an input no wire feeds is the thing the graph is on, whatever value is set on it.</summary>
     public bool IsSelfUnlessWired(Node n, string pin) =>
         Socket(n, pin, false) is { IsSelf: true } ||
-        pin == OfMethod && n.Kind == "call" && Api.Function(n.Member) is { Class: { Length: > 0 } owner } && Api.Classes.GetValueOrDefault(owner) is { IsOfThings: true };
+        n.Kind == "call" && Api.Function(n.Member) is { } function && IsOwnThing(function, pin);
+
+    /// <summary>Whether what a function takes there is the thing the graph is on, unless it is told of another: what a method of a
+    /// thing is of, and what the engine says is so.</summary>
+    bool IsOwnThing(FunctionInfo function, string pin) =>
+        pin == OfMethod && Api.Classes.GetValueOrDefault(function.Class) is { IsOfThings: true } || function.Params.Any(p => p.IsOwn && p.Name == pin);
 
     /// <summary>The row's socket of a name, if it has one with a name of its own.</summary>
     internal NodeSocket? Socket(Node n, string name, bool output) => Nodes.Find(n.Kind) is { } row ? Socket(row, name, output) : null;

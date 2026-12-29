@@ -193,9 +193,15 @@ sealed unsafe partial class SoundTests
         f.Link(Node(f, "var.get", "other"), "value", Next(f, ref last, "call", "Night.play_thunder"), "self");
         Next(f, ref last, "send", "hit").Set("payload", 8);
         f.Link(Node(f, "var.get", "other"), "value", Next(f, ref last, "send", "hit"), "of");
+        // A function whose parameter is the graph's own thing unless another is wired.
+        Next(f, ref last, "call", "nudge").Set("by", 2);
+        f.Link(Node(f, "var.get", "other"), "value", Next(f, ref last, "call", "nudge").Set("by", 1), "thing");
         tried.UnionWith(f.Nodes.Select(n => n.Kind));
         using var on = world.Run(g, i => { ulong three = 3; i.Set("other", &three); });
-        Check(string.Join("; ", world.Kept) == "4; 5; 6; thunder 7 0.5; thunder 3 0; hit 7 8; hit 3 0" && World.Power[World.Own] == 6 && World.Power[3] == 7, string.Join("; ", world.Kept));
+        Check(string.Join("; ", world.Kept) == "4; 5; 6; thunder 7 0.5; thunder 3 0; hit 7 8; hit 3 0; nudge 7 2; nudge 3 1" && World.Power[World.Own] == 6 && World.Power[3] == 7, string.Join("; ", world.Kept));
+
+        var looks = new Catalog(world.Api, g).Look(f, Node(f, "call", "nudge")).Inputs;
+        Check(looks.Single(s => s.Name == "thing") is { IsSelf: true, CanBeSet: false } && looks.Single(s => s.Name == "by") is { IsSelf: false, CanBeSet: true }, "shown as its own thing");
 
         string Problem(string kind, string member)
         {

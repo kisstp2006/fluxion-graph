@@ -53,6 +53,8 @@ public readonly record struct ParamInfo(string Name, string Type, JsonNode? Defa
     public string Kind { get; init; } = "";
     /// <summary>For the id of a file, the endings such a file may have, as "wav"; none where any will do.</summary>
     public IReadOnlyList<string> Endings { get; init; } = [];
+    /// <summary>A thing that is the graph's own unless one is wired, as a method's.</summary>
+    public bool IsOwn { get; init; }
 }
 
 /// <summary>How the engine wants a node of its own to be shown and found; what is left empty is made of its name and its
@@ -428,7 +430,7 @@ public sealed class ApiDescription
 
     static List<ParamInfo> Params(JsonElement e) =>
         [.. GraphFile.Items(e, "params").Select(p => new ParamInfo(GraphFile.Str(p, "name"), GraphFile.Str(p, "type"),
-                                                                   Default(p)) { Kind = GraphFile.Str(p, "kind"), Endings = NodeKind.Strings(p, "endings") })];
+                                                                   Default(p)) { Kind = GraphFile.Str(p, "kind"), Endings = NodeKind.Strings(p, "endings"), IsOwn = IsSet(p, "own") })];
 
     static JsonNode? Default(JsonElement e) => e.TryGetProperty("default", out var given) ? JsonNode.Parse(given.GetRawText()) : null;
 
