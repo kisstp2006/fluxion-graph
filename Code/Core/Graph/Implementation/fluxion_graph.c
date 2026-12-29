@@ -207,14 +207,14 @@ struct fiber {
     bool came;
     uint32_t text_capacity;
     text_chunk **texts;
-    /* Whose stack holds them as well: a thread's alone. */
-    const void *thread;
     uint32_t import, came_at, given_at;
     /* What came with it, if it gave anything. */
     uint8_t *given;
     uint64_t number;
     fx_graph_ended_fn ended;
     void *ended_context;
+    /* The stack that made its text, if it has any: a thread's alone. */
+    const void *thread;
 };
 
 /* A place in a clock's line: kept apart from the call, so a tick that lets
@@ -393,9 +393,21 @@ static FX_NOINLINE bool keep_texts(vm_stack *st, uint8_t *at, const uint32_t *pl
     return true;
 }
 
+/* Whether a text at frame + places[i] is one that the calls before made. */
+static bool is_of_before(const vm_stack *st, const uint8_t *frame, const uint32_t *places, uint32_t count) {
+    if (st->held_count) return true;
+    for (uint32_t i = 0; i < count; i++) {
+        fx_reflect_str s;
+        memcpy(&s, frame + places[i], sizeof s);
+        if ((uintptr_t)s.ptr - (uintptr_t)st->fill->bytes < st->fill->capacity) return true;
+    }
+    return false;
+}
+
 /* The text an outermost call is given, copied before the text of the calls
  * before it goes: it may be what one of them gave. */
 static FX_NOINLINE bool keep_arguments(vm_stack *st, uint8_t *frame, const uint32_t *places, uint32_t count) {
+    if (st->used | st->held_count && !is_of_before(st, frame, places, count)) forget_text(st);
     if (st->used) {
         if (!grow((void **)&st->held, &st->held_capacity, st->held_count, sizeof *st->held)) return false;
         st->held[st->held_count++] = st->fill;

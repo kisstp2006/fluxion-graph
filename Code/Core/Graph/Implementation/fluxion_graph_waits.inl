@@ -309,10 +309,10 @@ static FX_NOINLINE fx_graph_outcome suspend(unit *u, fx_graph_instance *inst, co
     /* The text it will still read, and no more: one that waits again and again
      * would gather all it ever made. */
     w->text_count = 0;
-    w->thread = st;
+
     for (uint32_t i = 0; i < held; i++) {
         text_chunk *c = i < st->held_count ? st->held[i] : st->fill;
-        if (points_into(w->frames, size, c)) c->holders++, w->texts[w->text_count++] = c;
+        if (points_into(w->frames, size, c)) c->holders++, w->texts[w->text_count++] = c, w->thread = st;
     }
     if (number) {
         w->number = number;
@@ -370,11 +370,10 @@ static void resume(fx_graph_runtime *rt, vm_stack *st, fiber *w) {
     const fx_scripting_module module = w->inst->module;
     const uint32_t function = ((const frame_head *)(w->frames + w->frame))->function;
     fx_graph_outcome how = FX_GRAPH_RAISED;
-    if (!st->top) {
+    const bool is_nested = st->top != 0;
+    if (!is_nested || go_deeper(st, w->u, function, w->pc - 1)) {
         how = go_on(st, w, function);
-    } else if (go_deeper(st, w->u, function, w->pc - 1)) {
-        how = go_on(st, w, function);
-        come_back(st);
+        if (is_nested) come_back(st);
     }
     if (how == FX_GRAPH_WAITS) {
         rt->suspended->ended = w->ended;
