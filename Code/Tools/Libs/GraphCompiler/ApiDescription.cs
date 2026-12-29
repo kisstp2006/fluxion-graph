@@ -60,6 +60,8 @@ public sealed record FunctionInfo(string Name, string Doc, List<ParamInfo> Param
     /// <summary>The class a method is of; its handle is its first parameter.</summary>
     public string Class { get; init; } = "";
     public NodeMark Node { get; init; } = new();
+    /// <summary>What it takes, as what a function of the graph's own does.</summary>
+    internal List<Param> Given { get; } = [.. Params.Select(p => new Param(p.Name, p.Type, p.Default))];
     /// <summary>One with no effect: a node of it has no run pins, and is worked out where its value is wanted.</summary>
     public bool Pure => (Flags & ApiDescription.PureFlag) != 0 && !TakesTime;
     /// <summary>One that may be done only later: the graph waits at it, and has its result then.</summary>

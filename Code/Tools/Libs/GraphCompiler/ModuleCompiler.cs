@@ -170,6 +170,7 @@ sealed class Module(Catalog catalog, bool watched)
             int member = t.Members.FindIndex(m => m.Name == name);
             whole = member >= 0 ? t.Members[member].Value : throw new FormatException();
         }
+        else if (v is JsonValue number && number.TryGetValue(out long small)) whole = small;
         else if (v.GetValueKind() != JsonValueKind.Number || !Int128.TryParse(v.ToJsonString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out whole))
         {
             whole = checked((Int128)Number(v));
@@ -182,7 +183,7 @@ sealed class Module(Catalog catalog, bool watched)
     {
         JsonValueKind.True => 1,
         JsonValueKind.False => 0,
-        JsonValueKind.Number => double.Parse(v.ToJsonString(), CultureInfo.InvariantCulture),
+        JsonValueKind.Number => v.AsValue().TryGetValue(out double number) ? number : double.Parse(v.ToJsonString(), CultureInfo.InvariantCulture),
         _ => throw new FormatException(),
     };
 

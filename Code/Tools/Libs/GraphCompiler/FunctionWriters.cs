@@ -132,5 +132,5 @@ sealed partial class FunctionCompiler
         CallTo(fn.TakesTime ? Graph.Op.Await : Graph.Op.Call, m.Import(ImportKind.Function, fn.Name, Module.Signature(fn.Params.Select(p => p.Type), fn.Result)), args, r);
 
     void CallTo(Op op, uint target, List<Val> args, Val? r) =>
-        Op(op, [target, r is { Type.Size: > 0 } given ? given : ImageFormat.None, args.Count, .. args.Select(a => (object)a)]);
+        Op(op, [target, r is { Type.Size: > 0 } given ? given : ImageFormat.None, args.Count, .. args]);
 }

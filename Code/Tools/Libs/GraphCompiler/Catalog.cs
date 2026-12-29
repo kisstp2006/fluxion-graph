@@ -90,8 +90,8 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
 
     List<Pin> FindPins(Function f, Node n)
     {
-        var pins = new List<Pin>();
-        if (Nodes.Find(n.Kind) is not { } row) return pins;
+        if (Nodes.Find(n.Kind) is not { } row) return [];
+        var pins = new List<Pin>(row.In.Count + row.Out.Count);
         bool isPure = IsPure(row, n);
         foreach (var s in row.In) Add(s, false);
         foreach (var s in row.Out) Add(s, true);
@@ -101,6 +101,11 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
         {
             bool isRun = s.Type == SocketType.Run;
             if (isRun && isPure) return;
+            if (s.Each == SocketsFor.Parameters)
+            {
+                foreach (var p in Callee(n).Params) pins.Add(new(p.Name, output, isRun, p.Type));
+                return;
+            }
             if (s.Each != SocketsFor.Itself)
             {
                 foreach (var (name, type) in SocketsOf(f, n, s)) pins.Add(new(name, output, isRun, type));
@@ -210,7 +215,7 @@ public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet?
     {
         if (n.Kind == "graph.call")
             return File.Function(n.Member) is { } g ? (Params(g), Result(g)) : ([], "");
-        return Api.Function(n.Member) is { } fn ? ([.. fn.Params.Select(p => new Param(p.Name, p.Type, p.Default))], fn.Result) : ([], "");
+        return Api.Function(n.Member) is { } fn ? (fn.Given, fn.Result) : ([], "");
     }
 
     /// <summary>What a node names, by the name it has now where the engine called it otherwise once.</summary>
