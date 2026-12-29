@@ -291,8 +291,9 @@ takes. In C it is `fx_graph_set_said` and `fx_graph_said_value`.
 - **A value as text** is what a person reads: an enum by its name, a record as
   `(1, 2)`, a float with as few digits as say it. A sine and its like, text put
   together and chance are instructions out of the interpreter's way, which it calls.
-- **A component is found anew each time** a node reaches for it, as the engine
-  may have moved it since. A plain field is read and set where it lies, and
+- **A component is found anew** once anything of the engine ran that may have
+  moved it; until then one node after another reaches it where it was found.
+  A plain field is read and set where it lies, and
   nobody is told; a property goes through its calls, which is how a component
   hears that it changed.
 - **The editor lights what runs.** What the marks tell it (see [Watched](#watched))
@@ -344,6 +345,21 @@ instructions took 47 to 48 ns without marks, and 44 to 55 ns with the seven the
 compiler gives it, whether nobody watches or another instance is watched: no
 more than the noise. Watched itself, it took 365 to 445 ns, near 50 ns for each
 mark told and its value read.
+
+A component is asked for once for the fields read and set one after another,
+and again after anything that may have moved it: an engine function, an event, a
+message, a mark told, a property, a component added or taken off, a wait. A host
+that calls its instances in the order they were made has the next ones' variables
+fetched from memory while one runs; one that calls them in another order pays
+nothing for it. Together, in turns with the library before both, on the busy
+computer and from C#, for each of ten thousand instances, the best of seven
+turns' fastest and middle frames:
+
+| an update that | before | now |
+| --- | --- | --- |
+| counts a variable up | 134, 239 ns | 89, 116 ns |
+| moves a component along one axis | 249, 308 ns | 148, 194 ns |
+| along three axes | 515, 633 ns | 276, 421 ns |
 
 Each instruction ends in a jump of its own to the next one's code, so the
 processor predicts each from the one before it. Clang shares one jump among
