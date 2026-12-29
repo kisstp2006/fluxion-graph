@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /*
  * What a graph does with the components of things: reads and sets their
- * fields, asks for them, adds them and takes them off. A component is found
- * anew each time: the engine may have moved it since.
+ * fields, asks for them, adds them and takes them off. Where a component is
+ * holds from one field to the next, as long as nothing else of the engine ran:
+ * it may have moved it since.
  */
 
 /* Why an instruction reached no component: what the engine raised, or that it is not there. */
@@ -33,13 +34,24 @@ static FX_NOINLINE bool reach_field(vm_stack *st, unit *u, const fx_graph_instan
     const bool gets = ip[0] == FX_GRAPH_OP_GETF;
     uint8_t *frame = base + fo + sizeof(frame_head), *value = frame + ip[3];
     const uint64_t thing = thing_of(inst, frame, ip[2]);
-    uint8_t *at = thing ? c->ops.get(c->context, thing) : NULL;
-    if (FX_UNLIKELY(!at)) return unreached(u, base, fo, ip, thing);
+    uint8_t *at = st->found;
+    if (!thing || st->thing != thing || st->found_as->context != c->context || st->found_as->ops.get != c->ops.get) {
+        st->thing = 0;
+        at = thing ? c->ops.get(c->context, thing) : NULL;
+        if (FX_UNLIKELY(!at)) return unreached(u, base, fo, ip, thing);
+        /* A property's own code runs next, which may move it. */
+        if (!c->property) {
+            st->found = at;
+            st->found_as = c;
+            st->thing = thing;
+        }
+    }
 
     at += c->offset;
     if (FX_LIKELY(!c->property)) {
         copy(gets ? value : at, gets ? at : value, c->size);
     } else {
+        st->thing = 0;
         if (gets) c->property->get(c->property->context, at, value);
         else c->property->set(c->property->context, at, value);
         if (fx_scripting_raised()) return unreached(u, base, fo, ip, thing);

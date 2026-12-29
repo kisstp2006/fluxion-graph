@@ -268,6 +268,11 @@ typedef struct fx_graph_socket {
  * that a component changed. Its setter copies what text it is given. Text of
  * a plain field is read, and never set: it would not outlast the call.
  *
+ * A component stays where its get found it until something of the host runs
+ * again (a function, an event, a property, a callback, a component added or
+ * taken off) or the call ends: until then its fields are reached there, and
+ * get is not asked again for the same thing.
+ *
  * An integer wraps; division by zero raises; a float converted to an
  * integer it does not fit is clamped (NaN is 0). A comparison gives B.
  *
