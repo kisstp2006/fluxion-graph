@@ -22,14 +22,19 @@
 module fluxion::core::graph;
 import fluxion::core::scripting, fluxion::foundation::reflect;
 
-const uint ABI_VERSION = 5;
+const uint ABI_VERSION = 6;
 const uint MAGIC = 0x42475846;
-const uint FORMAT = 2;
+const uint FORMAT = 3;
 const uint NONE = 0xFFFF_FFFF;
 <*
  In a header's flags: the image has marks, so what runs on it can be watched.
 *>
 const uint HAS_MARKS = 1;
+<*
+ In a function's flags: it handles an event; its author offers it to others.
+*>
+const uint FUNCTION_HANDLER = 1;
+const uint FUNCTION_CONNECTABLE = 4;
 
 const CInt ERROR_DIVIDE = 1;
 const CInt ERROR_BUDGET = 2;
@@ -60,6 +65,7 @@ typedef Instance = void*;
 typedef Clock = void*;
 
 alias WatchFn = fn void(void* context, Mark* mark);
+alias SaidFn = fn void(void* context, Said* said);
 alias MayRunFn = fn bool(void* context, Instance instance, void* tag);
 alias EndedFn = fn void(void* context, CInt how, void* result);
 alias ThereFn = fn bool(void* context, ulong thing);
@@ -78,7 +84,27 @@ struct Header
 {
 	uint magic, format, size, flags;
 	uint instance_size, instance_align;
-	Section strings, imports, functions, slots, variables, constants, code, lines, sockets;
+	Section strings, imports, functions, slots, variables, constants, code, lines, sockets, messages;
+}
+
+<*
+ A parameter of a function, or of a message. Initial: where in the constants,
+ or NONE for zero.
+*>
+struct Slot
+{
+	uint offset, size;
+	Name name;
+	uint initial;
+}
+
+<*
+ What a graph says to who listens.
+*>
+struct Message
+{
+	Name name, signature;
+	uint params, param_count;
 }
 
 <*
@@ -98,6 +124,19 @@ struct Mark
 	char* frame;
 	uint socket;
 	char* calls;
+}
+
+<*
+ A message an instance says, its values where a call's arguments are; good
+ until who hears it returns.
+*>
+struct Said
+{
+	Instance instance;
+	void* tag;
+	ulong mod;
+	uint message, values;
+	void** args;
 }
 
 <*
@@ -126,6 +165,9 @@ extern fn void fx_graph_set_watch(Runtime runtime, WatchFn watch, void* context)
 extern fn void fx_graph_instance_set_watched(Instance instance, bool watched);
 extern fn bool fx_graph_mark_value(Mark* mark, uint index, Str* pin, Value* out);
 extern fn bool fx_graph_mark_place(Mark* mark, uint up, Place* out);
+extern fn void fx_graph_set_said(Runtime runtime, SaidFn said, void* context);
+extern fn bool fx_graph_said_value(Said* said, uint index, Str* name, Value* out);
+extern fn usz fx_graph_cut(Runtime runtime, ulong mod);
 extern fn void fx_graph_set_budget(Runtime runtime, uint budget);
 extern fn void fx_graph_set_seed(Runtime runtime, ulong seed);
 extern fn void fx_graph_set_there(Runtime runtime, ThereFn there, void* context);
@@ -175,6 +217,10 @@ fn uint Runtime.id(self) => fx_graph_runtime_id(self);
  Told of the marks watched instances come to, in the middle of their calls.
 *>
 fn void Runtime.set_watch(self, WatchFn watch, void* context = null) => fx_graph_set_watch(self, watch, context);
+<*
+ Told of what graphs say, in the middle of their calls.
+*>
+fn void Runtime.set_said(self, SaidFn said, void* context = null) => fx_graph_set_said(self, said, context);
 fn void Runtime.set_budget(self, uint budget) => fx_graph_set_budget(self, budget);
 <*
  What chance gives a graph from here on: the same after the same seed.
@@ -213,6 +259,10 @@ fn usz Runtime.tick(self, double seconds, Clock clock = (Clock)null, MayRunFn ma
 *>
 fn void Runtime.begin_frame(self, Clock clock = (Clock)null) => fx_graph_begin_frame(self, clock);
 fn usz Runtime.waiting(self) => fx_graph_waiting(self);
+<*
+ How many calls that waited a module's last reload ended.
+*>
+fn usz Runtime.cut(self, ulong mod) => fx_graph_cut(self, mod);
 
 <*
  For an engine function that takes time, inside the call a graph makes of
@@ -263,6 +313,10 @@ fn bool Mark.value(&self, uint index, Str* pin, Value* out) => fx_graph_mark_val
  The graph's own calls a mark is in, the innermost first. False past the last.
 *>
 fn bool Mark.place(&self, uint up, Place* out) => fx_graph_mark_place(self, up, out);
+<*
+ A value of a message, to be read now, and its name. False past the last.
+*>
+fn bool Said.value(&self, uint index, Str* name, Value* out) => fx_graph_said_value(self, index, name, out);
 <*
  An event for this instance alone: its calls that wait for it have it.
 *>

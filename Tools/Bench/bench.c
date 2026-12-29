@@ -132,7 +132,7 @@ static void turns(gasm *a, const char *name, const uint32_t *more, size_t count)
 
 /* total += by, with the marks the compiler gives such a function or without. */
 static void add_to_total(gasm *a, const char *name, uint32_t total, bool marked) {
-    gasm_function(a, name, "float:", 32, NULL, 0, (fx_graph_slot[]){{16, 4}}, 1, 0);
+    gasm_function(a, name, "float:", 32, NULL, 0, (gasm_slot[]){{16, 4}}, 1, 0);
     uint32_t by = gasm_socket(a, "by", "float", 16), was = gasm_socket(a, "value", "float", 20), sum = gasm_socket(a, "value", "float", 24);
     if (marked) {
         E(a, OP(MARK), FX_GRAPH_MARK_RAN, 1, 0, 0);
@@ -170,7 +170,7 @@ static void make_graph(void) {
     add_to_total(a, "marked", total, true);
 
     /* update(dt): total += dt */
-    gasm_function(a, "update", "float:", 32, NULL, 0, (fx_graph_slot[]){{16, 4}}, 1, 0);
+    gasm_function(a, "update", "float:", 32, NULL, 0, (gasm_slot[]){{16, 4}}, 1, 0);
     E(a, OP(IN), 20, total, 4);
     E(a, OP(ADD_F32), 20, 20, 16);
     E(a, OP(OUT), total, 20, 4);
@@ -179,7 +179,7 @@ static void make_graph(void) {
 
     /* fib(n): n < 2 ? n : fib(n - 1) + fib(n - 2) */
     int32_t k[2] = {2, 1};
-    uint32_t fib = gasm_function(a, "fib", "int32_t:int32_t", 48, k, 8, (fx_graph_slot[]){{16, 4}}, 1, 4);
+    uint32_t fib = gasm_function(a, "fib", "int32_t:int32_t", 48, k, 8, (gasm_slot[]){{16, 4}}, 1, 4);
     E(a, OP(LT_I32), 20, 16, 0);
     E(a, OP(JF), 20, 9);
     E(a, OP(RET), 16);
@@ -221,7 +221,7 @@ static void make_graph(void) {
 
     /* inc(x): x + 1, and own(): inc 1024 times */
     float one = 1;
-    uint32_t inc = gasm_function(a, "inc", "float:float", 32, &one, 4, (fx_graph_slot[]){{16, 4}}, 1, 4);
+    uint32_t inc = gasm_function(a, "inc", "float:float", 32, &one, 4, (gasm_slot[]){{16, 4}}, 1, 4);
     E(a, OP(ADD_F32), 20, 16, 0);
     E(a, OP(RET), 20);
     gasm_end(a);
@@ -237,7 +237,7 @@ static void make_graph(void) {
     gasm_end(a);
 
     /* on_hit(amount): total += amount */
-    uint32_t on_hit = gasm_function(a, "on_hit", "float:", 32, NULL, 0, (fx_graph_slot[]){{16, 4}}, 1, 0);
+    uint32_t on_hit = gasm_function(a, "on_hit", "float:", 32, NULL, 0, (gasm_slot[]){{16, 4}}, 1, 0);
     a->fns[on_hit].flags = FX_GRAPH_FUNCTION_HANDLER;
     a->fns[on_hit].event = hit;
     E(a, OP(IN), 20, total, 4);

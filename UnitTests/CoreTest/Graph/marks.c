@@ -23,7 +23,7 @@ static void *graph(size_t *len) {
     static gasm g;
     gasm *a = &g;
     memset(a, 0, sizeof *a);
-    uint32_t twice = gasm_function(a, "twice", "int32_t:int32_t", 32, NULL, 0, (fx_graph_slot[]){{0, 4}}, 1, 4);
+    uint32_t twice = gasm_function(a, "twice", "int32_t:int32_t", 32, NULL, 0, (gasm_slot[]){{0, 4}}, 1, 4);
     gasm_line(a, 21);
     uint32_t n = gasm_socket(a, "a", "int32_t", 0), sum = gasm_socket(a, "value", "int32_t", 4);
     E(a, OP(MARK), FX_GRAPH_MARK_RAN, 21, n, 1);
@@ -33,7 +33,7 @@ static void *graph(size_t *len) {
     gasm_end(a);
 
     struct { int32_t one; float seconds; } k = {1, 0.5f};
-    gasm_function(a, "outer", "int32_t:", 32, &k, 8, (fx_graph_slot[]){{8, 4}}, 1, 0);
+    gasm_function(a, "outer", "int32_t:", 32, &k, 8, (gasm_slot[]){{8, 4}}, 1, 0);
     gasm_line(a, 1);
     uint32_t both = gasm_socket(a, "n", "int32_t", 8);
     gasm_socket(a, "seconds", "float", 4);

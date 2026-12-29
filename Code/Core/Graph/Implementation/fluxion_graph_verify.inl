@@ -62,8 +62,8 @@ static bool check_code(checker *c) {
             if (op == FX_GRAPH_OP_CALL || op == FX_GRAPH_OP_CALLG || op == FX_GRAPH_OP_AWAIT) {
                 if (pc + 3 >= n || code[pc + 3] > MAX_ARGS) { ok = fail(c, "a call of more than 32 arguments, or cut short"); break; }
                 len += code[pc + 3];
-            } else if (op == FX_GRAPH_OP_JOIN) {
-                if (pc + 2 >= n || code[pc + 2] > MAX_ARGS) { ok = fail(c, "more than 32 texts joined, or cut short"); break; }
+            } else if (op == FX_GRAPH_OP_JOIN || op == FX_GRAPH_OP_SAY) {
+                if (pc + 2 >= n || code[pc + 2] > MAX_ARGS) { ok = fail(c, "more than 32 texts joined or values said, or cut short"); break; }
                 len += code[pc + 2];
             }
             if (pc + len > n) { ok = fail(c, "an instruction cut short by the function's end"); break; }
@@ -172,6 +172,16 @@ static bool check_code(checker *c) {
                 ok = fits(a[0], sizeof(fx_reflect_str), _Alignof(fx_reflect_str), fs);
                 for (uint32_t k = 0; ok && k < a[1]; k++) ok = fits(a[2 + k], sizeof(fx_reflect_str), _Alignof(fx_reflect_str), fs);
                 break;
+            case FX_GRAPH_OP_SAY: {
+                if (a[0] >= h->messages.count) { ok = false; break; }
+                const fx_graph_message *m = &u->messages[a[0]];
+                ok = a[1] == m->param_count;
+                for (uint32_t k = 0; ok && k < a[1]; k++) {
+                    const fx_reflect_type *t = u->slot_types[m->params + k];
+                    ok = fits(a[2 + k], type_size(t), type_align(t), fs);
+                }
+                break;
+            }
             case FX_GRAPH_OP_EQ_TEXT:
                 ok = fits(a[0], 1, 1, fs) && fits(a[1], sizeof(fx_reflect_str), _Alignof(fx_reflect_str), fs) &&
                      fits(a[2], sizeof(fx_reflect_str), _Alignof(fx_reflect_str), fs);

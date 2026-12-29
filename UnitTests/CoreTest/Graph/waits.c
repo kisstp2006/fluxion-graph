@@ -172,7 +172,7 @@ static void *door_graph(size_t *len) {
     uint32_t end_of_clock = gasm_import(a, FX_GRAPH_IMPORT_FUNCTION, "end.clock", ":");
     uint32_t hit_event = gasm_import(a, FX_GRAPH_IMPORT_EVENT, "hit", "float");
     uint32_t named_event = gasm_import(a, FX_GRAPH_IMPORT_EVENT, "named", "label");
-    fx_graph_slot id_and_seconds[] = {{16, 4}, {20, 4}};
+    gasm_slot id_and_seconds[] = {{16, 4}, {20, 4}};
 
     /* timed(id, seconds): wait, then log(id) */
     gasm_function(a, "timed", "int32_t,float:", 32, NULL, 0, id_and_seconds, 2, 0);
@@ -283,7 +283,7 @@ static void *door_graph(size_t *len) {
     gasm_end(a);
 
     /* on_named(label): wait for the next one, log(its id) */
-    uint32_t handler = gasm_function(a, "on_named", "label:", 80, NULL, 0, (fx_graph_slot[]){{16, sizeof(label)}}, 1, 0);
+    uint32_t handler = gasm_function(a, "on_named", "label:", 80, NULL, 0, (gasm_slot[]){{16, sizeof(label)}}, 1, 0);
     a->fns[handler].flags = FX_GRAPH_FUNCTION_HANDLER;
     a->fns[handler].event = named_event;
     E(a, OP(HEAR), named_event, NONE, 0, 48);
@@ -591,11 +591,11 @@ static void test_calls_from_outside(void) {
     size_t len;
     void *image = door_graph(&len);
     OK(fx_scripting_host_reload(host, door, image, len));
-    FX_CHECK(e.count == 5 && e.how == FX_GRAPH_CANCELLED && fx_graph_waiting(rt) == 0 && said(0, "a reload ended 2 waiting calls"));
+    FX_CHECK(e.count == 5 && e.how == FX_GRAPH_CANCELLED && fx_graph_waiting(rt) == 0 && said(0, "a reload ended 2 waiting calls") && fx_graph_cut(rt, door) == 2);
     start(a, "timed", 2, 0);
     FX_CHECK(tick(NULL, 0) == 1 && LOGGED(2));
     OK(fx_scripting_host_reload(host, door, image, len));
-    FX_CHECK(fx_scripting_host_diagnostic_count(host, door) == 0);
+    FX_CHECK(fx_scripting_host_diagnostic_count(host, door) == 0 && fx_graph_cut(rt, door) == 0 && fx_graph_cut(rt, 0) == 0);
     free(image);
     fx_graph_instance_destroy(a);
 }
