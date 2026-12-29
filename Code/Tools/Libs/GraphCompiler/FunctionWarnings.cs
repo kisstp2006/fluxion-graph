@@ -32,8 +32,10 @@ sealed partial class FunctionCompiler
         WarnOfNames();
         WarnOfWires();
         WarnOfNodes();
-        if (result != null && f.Kind == FunctionKind.Hook && WaitsAt() is { } wait)
-            Warn(wait.Id, $"{f.Name} gives a value, and the engine does not wait for it: after a wait it is not given");
+        if (result != null && f.Kind == FunctionKind.Hook)
+        {
+            if (GivesLate() is { } given) Warn(given.Id, $"{f.Name} gives a value, and the engine does not wait for it: after a wait it is not given");
+        }
         else if (result != null && f.Connectable && WaitsAt() is { } late)
             Warn(late.Id, $"{f.Name} gives a value and may wait: who calls it from outside of the graph has none when the call comes back");
         if (toldNodes.Count == 0) WarnOfEndlessLoops();
@@ -51,6 +53,20 @@ sealed partial class FunctionCompiler
         }
         if (f.Kind == FunctionKind.Handler && api.Event(f.Event) is { } e) WarnOfName(0, f.Event, e.Name);
         foreach (var n in f.Nodes) WarnOfName(n.Id, n.Member, cat.NowCalled(n));
+    }
+
+    /// <summary>The first node that gives the function's value where the run comes after a wait; null if none does.</summary>
+    Node? GivesLate()
+    {
+        var late = new HashSet<Visit>();
+        var open = new Queue<Visit>(flow!.Reached.Where(Waits));
+        while (open.TryDequeue(out var at))
+            foreach (var next in flow.After(at))
+            {
+                if (next.Node.Kind == "return") return next.Node;
+                if (late.Add(next)) open.Enqueue(next);
+            }
+        return null;
     }
 
     void WarnOfWires()

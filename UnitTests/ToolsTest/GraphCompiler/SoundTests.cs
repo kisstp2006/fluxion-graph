@@ -630,7 +630,22 @@ sealed unsafe partial class SoundTests(World world)
         });
         Check(warned.Count == 1 && warned[0].Message.Contains("never ends"), "a wire back to where it came from");
         warned = Warned((f, last) => Next(f, ref last, "graph.call", "pause"), "ask");
-        Check(warned.Count == 1 && warned[0].Message.Contains("does not wait"), "a hook that gives a value and waits: " + string.Join("; ", warned));
+        Check(warned.Count == 0, "a hook that could give a value, but gives none, may wait: " + string.Join("; ", warned));
+        uint given = 0;
+        warned = Warned((f, last) =>
+        {
+            var branch = Next(f, ref last, "flow.branch");
+            f.Link(branch, "true", Node(f, "return"), "in");
+            var pause = Node(f, "graph.call", "pause");
+            f.Link(branch, "false", pause, "in");
+        }, "ask");
+        Check(warned.Count == 0, "a hook that gives its value without a wait: " + string.Join("; ", warned));
+        warned = Warned((f, last) =>
+        {
+            Next(f, ref last, "graph.call", "pause");
+            given = Next(f, ref last, "return").Id;
+        }, "ask");
+        Check(warned is [{ } late] && late.Node == given && late.Message.Contains("does not wait"), "a hook that gives its value after a wait: " + string.Join("; ", warned));
     }
 
     /// <summary>The next frame, a condition asked in each, an event that comes or does not, a function that takes time.</summary>
