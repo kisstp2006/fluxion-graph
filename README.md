@@ -31,11 +31,14 @@ object it is on, the **messages** it says to whoever is joined to it, and its
 A node is either an **action**, run in order along the links of its run
 pins - a set, a call, a branch, a loop, a wait - or **pure**, worked out
 where an action wants its value: math, a comparison, a get, a literal, an
-engine function marked pure, a component's field. A node's `kind` is the catalog's name for it
+engine function marked pure, a component's field. A pure call that the run is
+wired to runs there all the same, as it did in a graph made before the engine
+called it pure. A node's `kind` is the catalog's name for it
 (`flow.branch`, `math.add`, `call`), and a link joins two pins by their
 names, so a file keeps every node a newer catalog or a missing plugin has.
 What else a newer editor wrote in the graph, a variable, a function, a node or
-a comment is kept as well, and written back as it was.
+a comment is kept as well, and written back as it was; so is a known one, as
+`member`, that has another kind of value there, until it is set.
 
 ```json
 {"fluxion_graph": 2, "name": "mover",
@@ -56,8 +59,8 @@ gets one at random (`Function.NewId`): in two branches of a project new nodes ha
 ever have the same. Beside what stands above, a variable may have `hints` for who
 shows it, a parameter a `default`, a comment a `color`, and a graph `messages`:
 `{"name": "Opened", "params": [{"name": "how far", "type": "float", "default": 90}]}`.
-Names are any words but for a dot and a quote; `GraphNames.Fault` says what is wrong
-with a new one.
+Names are any words but for a dot and a quote, and but for `in` and `then`, as the
+sockets of the run are called; `GraphNames.Fault` says what is wrong with a new one.
 
 `GraphFile.Parse` throws one thing, a `GraphFormatException` with its line and column,
 for text that is no graph at all. Whatever else is wrong in a file is in
@@ -99,9 +102,12 @@ shown. A formula has the inputs' names, numbers, `+ - * / %`,
 comparisons, `&& || !`, `condition ? this : that` with only the one worked out,
 steps before the outcome (`far = length(b - a); far < 1`), `pi`, and `min max abs
 sqrt floor ceil round sign dot length sin cos tan asin acos atan atan2 exp log pow
-int long float double text random now there`. Angles are in radians. A row whose
+int long float double text random now there`. Angles are in radians. Two of unlike
+types meet in one that holds both: a whole number and a float in a `double`, a number
+and a vector in the vector. A row whose
 sockets have a run (`"type": "run"`) runs and keeps its value; one without is worked out where its
-value is wanted.
+value is wanted. An input of the run with `"ends": true` leads nowhere on, as
+*Start over* of *Once*, and a row with `"in_loop": true` is offered inside of loops alone.
 
 What no formula can say is written in C#:
 
@@ -132,6 +138,7 @@ var nodes = NodeSet.BuiltIn.With(File.ReadAllText("my-nodes.json"), new Countdow
 var result = GraphCompiler.Compile(file, api, nodes: nodes);   // and new Catalog(api, file, nodes) for the editor
 ```
 
+A way without an output, `NodeWay.End`, is the end of the run there.
 `Kept` and `Keep` are what a node remembers on its thing from one run to the next,
 over a reload too: a variable of the image marked as hidden. A fault in a row is a
 `FormatException` that names the kind; one of a writer is a problem at the node.
@@ -176,6 +183,9 @@ var offers = catalog.Entries(function, new End(node.Id, "value"), fromOutput: tr
 var added = offers[0].Make(function, x, y);                  // wired at offers[0].Pin
 ```
 
+What is offered at a wire's end compiles there, with the other wires the open node has.
+A graph large enough to notice is indexed once for many questions: `catalog.Index(function)`,
+and `catalog.Forget()` when it changes.
 `Beginnings` are the hooks and messages a function can begin with, `Between` the node to
 put between two types that do not fit, and `SuitsBetween` how well a wire goes between two
 nodes. `NodeLook.Id` and `Entry.Id` stay the same whatever a node is titled, for words in
@@ -230,8 +240,10 @@ host.call_hook(door, update, (void*)on_door, { &dt })!;
 ```
 
 A `Problem` names its function, its node and its pin or wire, and `Repair` says what
-mends it where that is clear: take the wire off, give one of two nodes a new number, use
-the name something has now, put a value back. Several graphs may be compiled at once, each
+mends it where that is clear: take the wire off, give one of two nodes a new number
+(`Function.GiveNewNumber`, which takes the node's wires along), use
+the name something has now, put a value back. A faulty description of the engine is told as
+a problem too: compiling throws nothing. Several graphs may be compiled at once, each
 on a thread of its own.
 
 ## Watched
@@ -299,7 +311,11 @@ takes. In C it is `fx_graph_set_said` and `fx_graph_said_value`.
 - **Whole numbers and enums of every size** are worked with in 32 or 64 bits
   and wrap in their own. A float that does not fit one becomes the nearest that
   does. Unsigned numbers of 64 bits are divided and turned into floats as they should up
-  to 2^63 - 1.
+  to 2^63 - 1. A number written in a graph that its type does not hold is a problem at the
+  node, and things and lists are no numbers: nothing is added to them.
+- **A value is worked out where it is read**, and again for each node that reads it. Only
+  in a function that becomes very large by that, those that nothing can change meanwhile are
+  worked out once and kept.
 - **What a node gives is empty until it ran.** A value read on a way its node is
   not on is zero, or text without letters.
 - **A frame is the function's constants, then its values.** A call copies
@@ -450,7 +466,7 @@ editor are plain C#. Their dependencies are fetched by the build.
 | Folder | What is in it |
 | --- | --- |
 | `UnitTests/CoreTest/Graph/` | The C and C3 tests, on images laid out by hand; all that waits, by itself and at random beside a list of what must go on when; components and their fields; marks; messages; text, sines and chance; and twenty thousand images broken at random. |
-| `UnitTests/ToolsTest/GraphCompiler/` | An API given from C#, a graph built, written and read back, compiled, loaded and run: hooks, a loop, a handler, a wait, a method on its object, vectors, an error at its node, marks, a reload. Components' fields, and what is told of a watched graph, in its order. Each kind of node run, by a table of what it comes to; a plugin's rows and writers, and broken ones. What an editor is told of the nodes, and what mends a problem. Messages said and heard. Rings, thousands of nodes in a row, broken files, numbers of every size against C#, every problem at once, and a thousand graphs put together at random, those that compile loaded and run, what they wait for coming or not, and doing the same with marks as without. |
+| `UnitTests/ToolsTest/GraphCompiler/` | An API given from C#, a graph built, written and read back, compiled, loaded and run: hooks, a loop, a handler, a wait, a method on its object, vectors, an error at its node, marks, a reload. Components' fields, and what is told of a watched graph, in its order. Each kind of node run, by a table of what it comes to; a plugin's rows and writers, and broken ones. What an editor is told of the nodes, that all it offers at a wire compiles, and what mends a problem. Messages said and heard. Rings, thousands of nodes in a row, broken files, numbers of every size against C#, every problem at once, and hundreds of graphs put together at random, those that compile loaded and run, what they wait for coming or not, and doing the same with marks as without. Four hundred more that all mean something, against a plain interpreter in C# that works out the same (`ValuesByChanceTest`; by its name forty thousand, and with a number that one). |
 | `UnitTests/EditorTest/GraphEditor/` | The editor without a window: frames read back as commands, and the pointer and keys acting on a graph. |
 | `Tools/Bench/` | The benchmark. |
 

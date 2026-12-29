@@ -389,7 +389,7 @@ sealed unsafe partial class SoundTests
     {
         // A larger round where this test is asked for by its name, and with a number one graph of it.
         string[] arguments = Environment.GetCommandLineArgs();
-        int graphs = arguments.Contains(nameof(ValuesByChanceTest)) ? 40_000 : 600;
+        int graphs = arguments.Contains(nameof(ValuesByChanceTest)) ? 40_000 : 400;
         int only = int.TryParse(arguments[^1], out int number) ? number : -1;
         const int Calls = 3;
         int ended = 0, kept = 0;

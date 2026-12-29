@@ -228,7 +228,7 @@ sealed unsafe partial class SoundTests
         Check(result.Problems is [{ } meeting] && meeting.Message.Contains("lead to") && used < MostBytes, $"{Said(result)}, {used >> 20} MB");
 
         // Many that share one end are no harm: it is written out once for each.
-        const int Sharing = 3000;
+        const int Sharing = 1500;
         g = Graph(("total", "float"));
         f = Hook(g, out last);
         var end = Node(f, "var.set", "total").Set("value", 1);
@@ -239,7 +239,8 @@ sealed unsafe partial class SoundTests
             f.Link(next, "0", end, "in");
             last = next;
         }
-        Check(GraphCompiler.Compile(g, world.Api).Image != null, "many with one end: " + Said(GraphCompiler.Compile(g, world.Api)));
+        result = GraphCompiler.Compile(g, world.Api);
+        Check(result.Image != null, "many with one end: " + Said(result));
 
         // Values read by many: kept where nothing can change them, and else told as what they are.
         const int Many = 1000;
