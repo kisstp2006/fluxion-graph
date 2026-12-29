@@ -555,6 +555,7 @@ sealed unsafe partial class SoundTests(World world)
         bool At(string function, uint node, string words, string? pin = null) =>
             problems.Count(p => p.Function == function && p.Node == node && p.Message.Contains(words) && (pin == null || p.Pin == pin)) == 1;
         Check(At("", 0, "odd") && At("", 0, "two variables called total"), "the variables:\n" + said);
+        Check(problems.Where(p => p.Function == "").All(p => p.Subject is { Kind: SubjectKind.Variable } subject && p.Message.Contains(subject.Name)) && problems.All(p => p.Function == "" || p.Subject == null), "with the variable each is about:\n" + said);
         Check(At("run", gone.Id, "gone") && At("run", keep.Id, "Point", "x") && At("run", add.Id, "one", "a") && At("run", add.Id, "[]", "b") &&
               At("run", plugin.Id, "plugin.thing") && At("run", emit.Id, "gone"), "a function, past each problem:\n" + said);
         Check(At("ask", back.Id, "was", "value") && problems.Single(p => p.Function == "ask") is { Repair: Repair.TakeOffWire, Wire.From.Pin: "was" }, "with the wire to take off:\n" + said);
@@ -589,6 +590,31 @@ sealed unsafe partial class SoundTests(World world)
         Check(At(set.Id, "speed") && At(set.Id, "the first only is read") && At(unread.Id, "node 99"), "wires that join nothing:\n" + said);
         Check(At(one.Id, "wait for each other") && At(two.Id, "wait for each other") && warnings.Count == 7, "a ring nothing wants, and no more:\n" + said);
         Check(warnings.Where(w => w.Wire != null).All(w => w.Repair == Repair.TakeOffWire && f.Links.Contains(w.Wire!.Value)), "the wires to take off");
+    }
+
+    /// <summary>Where a call waits is said of each function that it is in: the node that waits, and those that called.</summary>
+    void WaitsAreFoundTest()
+    {
+        var g = Graph();
+        var pause = new Function { Name = "pause" };
+        var start = pause.Put("entry");
+        var wait = Next(pause, ref start, "flow.wait").Set("seconds", 1);
+        g.Functions.Add(pause);
+        var f = Hook(g, out var last);
+        var both = Next(f, ref last, "flow.sequence");
+        Node own = Node(f, "flow.wait").Set("seconds", 2), calls = Node(f, "graph.call", "pause");
+        f.Link(both, "0", own, "in");
+        f.Link(own, "then", calls, "in");
+        var on = world.Run(g);
+        var places = new GraphPlace[4];
+        string Waits() => string.Join(" ", places.Take(on.Waits(places)).Select(place => $"{g.Functions[(int)place.Function].Name}:{place.Node}"));
+        Check(Waits() == $"run:{own.Id}", "a wait of its own: " + Waits());
+        world.Vm.Tick(2.5);
+        Check(Waits() == $"pause:{wait.Id} run:{calls.Id}", "one in a function that it called: " + Waits());
+        Check(on.Waits([]) == 2 && on.Waits(places.AsSpan(0, 1)) == 2 && places[0].Node == wait.Id, "how many there are, whatever there is room for");
+        world.Vm.Tick(1.5);
+        Check(on.Waits(places) == 0, "none once it went on");
+        on.Dispose();
     }
 
     /// <summary>Loops without an end are warned of, those with one are not; and who waits is known through calls.</summary>

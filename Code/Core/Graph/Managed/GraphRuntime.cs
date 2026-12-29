@@ -92,6 +92,8 @@ static unsafe partial class Native
     [LibraryImport(Lib)] internal static partial void fx_graph_find_held(void* runtime, ulong* numbers, nuint count, bool* held);
     [LibraryImport(Lib)] internal static partial int fx_graph_instance_create(void* runtime, ulong module, ulong self, void* clock, void** instance);
     [LibraryImport(Lib)] internal static partial void fx_graph_instance_set_tag(void* instance, void* tag);
+    [LibraryImport(Lib), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl), typeof(CallConvSuppressGCTransition)])]
+    internal static partial nuint fx_graph_instance_waits(void* instance, GraphPlace* places, nuint room);
     [LibraryImport(Lib)] internal static partial void fx_graph_instance_destroy(void* instance);
     [LibraryImport(Lib), UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl), typeof(CallConvSuppressGCTransition)])]
     internal static partial void* fx_graph_instance_memory(void* instance);
@@ -594,6 +596,12 @@ public sealed unsafe class GraphInstance : IDisposable
         }
     }
     bool watched;
+    /// <summary>Where its calls wait, for an editor that shows it: the node of each, and of every one of the graph's own calls that it is in,
+    /// which wait as well. As many as there is room for; how many there are.</summary>
+    public int Waits(Span<GraphPlace> places)
+    {
+        fixed (GraphPlace* first = places) return (int)Native.fx_graph_instance_waits(Handle, first, (nuint)places.Length);
+    }
     /// <summary>What it does is counted and kept in <paramref name="seen"/> from now on, null for nowhere. That ends by
     /// itself when its module is reloaded or unloaded.</summary>
     public void See(GraphSeen? seen)

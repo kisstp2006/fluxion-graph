@@ -254,7 +254,8 @@ Instance on_door = vm.instance(door, entity)!;
 host.call_hook(door, update, (void*)on_door, { &dt })!;
 ```
 
-A `Problem` names its function, its node and its pin or wire, and `Repair` says what
+A `Problem` names its function, its node and its pin or wire - or, as its `Subject`, the
+variable or message it is about - and `Repair` says what
 mends it where that is clear: take the wire off, give one of two nodes a new number
 (`Function.GiveNewNumber`, which takes the node's wires along), use
 the name something has now, put a value back. A faulty description of the engine is told as
@@ -308,6 +309,17 @@ if that was not all. A list is its owner's and shows nothing; a handle is a numb
 and whether its thing still is, the engine says. It ends when the graph is
 reloaded, whose marks are others then. In C it is `fx_graph_instance_set_seen`, on
 memory of the host's.
+
+What waits is come to once and then not for a while. Where an instance stands
+meanwhile is asked for, which any graph answers, watched or not:
+
+```csharp
+var places = new GraphPlace[8];
+int count = onHero.Waits(places);                           // as many as there is room for; count may be more
+```
+
+Each is a function and the node it is at: the one that waits, and of every one of
+the graph's own calls around it the node that called. In C it is `fx_graph_instance_waits`.
 
 ## Said
 

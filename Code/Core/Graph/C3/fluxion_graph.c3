@@ -255,6 +255,7 @@ extern fn bool fx_graph_finish(Runtime runtime, ulong number, void* result);
 extern fn bool fx_graph_fail(Runtime runtime, ulong number, char* message, usz len);
 extern fn usz fx_graph_later_size(Runtime runtime, ulong number);
 extern fn usz fx_graph_waiting(Runtime runtime);
+extern fn usz fx_graph_instance_waits(Instance instance, Place* places, usz room);
 extern fn void fx_graph_find_held(Runtime runtime, ulong* numbers, usz count, bool* held);
 extern fn CInt fx_graph_instance_create(Runtime runtime, ulong mod, ulong self, Clock clock, Instance* out);
 extern fn void fx_graph_instance_destroy(Instance instance);
@@ -431,6 +432,11 @@ fn void Instance.set_tag(self, void* tag) => fx_graph_instance_set_tag(self, tag
  Whether the watch is told of it: no, until this says so.
 *>
 fn void Instance.set_watched(self, bool watched) => fx_graph_instance_set_watched(self, watched);
+<*
+ Where its calls wait: the node of each, and of every one of the graph's own
+ calls that it is in. As many as there is room for; how many there are.
+*>
+fn usz Instance.waits(self, Place[] places) => fx_graph_instance_waits(self, places.ptr, places.len);
 <*
  What it does is counted and copied there from now on, null for nowhere: until
  it is freed, or its module reloaded.

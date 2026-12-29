@@ -523,6 +523,22 @@ void fx_graph_find_held(const fx_graph_runtime *rt, const uint64_t *numbers, siz
     for (const fx_graph_clock *clock = rt->clocks; clock; clock = clock->next) find_in_line(clock, numbers, count, held);
 }
 
+size_t fx_graph_instance_waits(const fx_graph_instance *inst, fx_graph_place *out, size_t room) {
+    size_t count = 0;
+    for (const fiber *w = inst->waits; w; w = w->next) {
+        const frame_head *head = (const frame_head *)(w->frames + w->frame);
+        /* It goes on after what it waits at, and those it was called by after the call. */
+        for (uint32_t pc = w->pc - 1;; count++) {
+            if (count < room) out[count] = (fx_graph_place){head->function, fx_graph_node_at(w->u->h, head->function, pc)};
+            if (head->caller == FX_GRAPH_NONE) break;
+            pc = head->ret_pc - 1;
+            head = (const frame_head *)(w->frames + head->caller);
+        }
+        count++;
+    }
+    return count;
+}
+
 size_t fx_graph_later_size(const fx_graph_runtime *rt, uint64_t number) {
     const later *l = later_of(rt, number);
     if (!l) return 0;

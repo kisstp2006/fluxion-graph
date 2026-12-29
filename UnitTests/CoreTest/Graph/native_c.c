@@ -243,6 +243,8 @@ static void test_run(void) {
     int32_t before = var_i(inst, "count");
     OK(call(m, inst, "waiter", NULL, NULL));
     FX_CHECK(var_i(inst, "count") == before + 1 && fx_graph_waiting(rt) == 1);
+    fx_graph_place waits[2];
+    FX_CHECK(fx_graph_instance_waits(inst, waits, 2) == 1 && fx_graph_instance_waits(inst, NULL, 0) == 1);
     FX_CHECK(fx_graph_tick(rt, NULL, 0.25, NULL, NULL) == 0 && fx_graph_waiting(rt) == 1);
     /* Its frame begins with a 1 and the 0.5 it waits for: one number of 8 bytes. */
     const uint64_t numbers[] = {7, UINT64_C(0x3F00000000000001), UINT64_C(0x3F00000000000002)};
@@ -250,6 +252,7 @@ static void test_run(void) {
     fx_graph_find_held(rt, numbers, 3, held);
     FX_CHECK(!held[0] && held[1] && !held[2]);
     FX_CHECK(fx_graph_tick(rt, NULL, 0.3, NULL, NULL) == 1 && var_i(inst, "count") == before + 11 && fx_graph_waiting(rt) == 0);
+    FX_CHECK(fx_graph_instance_waits(inst, waits, 2) == 0);
     fx_graph_find_held(rt, numbers, 3, held);
     FX_CHECK(!held[0] && !held[1] && !held[2]);
 

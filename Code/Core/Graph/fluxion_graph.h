@@ -521,6 +521,17 @@ FX_GRAPH_API void fx_graph_begin_frame(fx_graph_runtime *runtime, fx_graph_clock
 /* How many calls are waiting, by any clock. */
 FX_GRAPH_API size_t fx_graph_waiting(const fx_graph_runtime *runtime);
 
+/* A function in the middle of a call. */
+typedef struct fx_graph_place {
+    uint32_t function, node;
+} fx_graph_place;
+
+/* Where the calls of an instance wait, for an editor that shows it: the node
+ * of each, and of every one of the graph's own calls that it is in, which wait
+ * as well. As many as there is room for, the call that began waiting last
+ * first; how many there are. */
+FX_GRAPH_API size_t fx_graph_instance_waits(const fx_graph_instance *instance, fx_graph_place *out, size_t room);
+
 /* For a host that keeps something for the calls that look at it, by numbers
  * like handles, and is to let go of what no call can reach any more: held[i]
  * is whether a call that waits has numbers[i] in its frames, at a place of 8
@@ -643,11 +654,6 @@ struct fx_graph_mark {
     uint32_t socket;
     const uint8_t *calls;
 };
-
-/* A function in the middle of a call. */
-typedef struct fx_graph_place {
-    uint32_t function, node;
-} fx_graph_place;
 
 /* Whether the watch is told of an instance: no, until this says so. Kept
  * through a reload; one destroyed is told of no more, though its call runs on. */
