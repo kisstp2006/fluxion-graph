@@ -84,19 +84,13 @@ public sealed class GraphFile
         using var stream = new MemoryStream();
         using (var w = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = indented }))
         {
-            w.WriteStartObject();
-            w.WriteNumber("fluxion_graph", Version);
-            w.WriteString("name", Name);
-            if (Doc.Length > 0) w.WriteString("doc", Doc);
-            w.WriteStartArray("variables");
-            foreach (var x in Variables) x.Write(w);
-            w.WriteEndArray();
-            WriteList(w, "messages", Messages, (message, to) => message.Write(to));
-            w.WriteStartArray("functions");
-            foreach (var f in Functions) f.Write(w);
-            w.WriteEndArray();
-            WriteOthers(w, Others);
-            w.WriteEndObject();
+            using var o = new FileWriter(w, Others);
+            o.Number("fluxion_graph", Version);
+            o.Text("name", Name, isAlways: true);
+            o.Text("doc", Doc);
+            o.List("variables", Variables, (variable, to) => variable.Write(to), isAlways: true);
+            o.List("messages", Messages, (message, to) => message.Write(to));
+            o.List("functions", Functions, (function, to) => function.Write(to), isAlways: true);
         }
         return Encoding.UTF8.GetString(stream.ToArray());
     }
@@ -107,26 +101,6 @@ public sealed class GraphFile
     internal static IEnumerable<JsonElement> Items(JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Array ? p.EnumerateArray() : [];
 
-    /// <summary>A list that is only written when something is in it.</summary>
-    internal static void WriteList<T>(Utf8JsonWriter w, string name, List<T> items, Action<T, Utf8JsonWriter> write)
-    {
-        if (items.Count == 0) return;
-        w.WriteStartArray(name);
-        foreach (var item in items) write(item, w);
-        w.WriteEndArray();
-    }
-
-    internal static void WriteOthers(Utf8JsonWriter w, Dictionary<string, JsonNode?>? others)
-    {
-        foreach (var (name, value) in others ?? []) WriteNode(w, name, value);
-    }
-
-    internal static void WriteNode(Utf8JsonWriter w, string name, JsonNode? value)
-    {
-        w.WritePropertyName(name);
-        if (value == null) w.WriteNullValue();
-        else value.WriteTo(w);
-    }
 }
 
 public sealed class Variable
@@ -151,15 +125,13 @@ public sealed class Variable
 
     internal void Write(Utf8JsonWriter w)
     {
-        w.WriteStartObject();
-        w.WriteString("name", Name);
-        w.WriteString("type", Type);
-        if (Default != null) GraphFile.WriteNode(w, "default", Default);
-        if (Exported) w.WriteBoolean("exported", true);
-        if (Hints != null) GraphFile.WriteNode(w, "hints", Hints);
-        if (Doc.Length > 0) w.WriteString("doc", Doc);
-        GraphFile.WriteOthers(w, Others);
-        w.WriteEndObject();
+        using var o = new FileWriter(w, Others);
+        o.Text("name", Name, isAlways: true);
+        o.Text("type", Type, isAlways: true);
+        o.Json("default", Default);
+        o.Truth("exported", Exported);
+        o.Json("hints", Hints);
+        o.Text("doc", Doc);
     }
 }
 
@@ -174,12 +146,10 @@ public readonly record struct Param(string Name, string Type, JsonNode? Default 
 
     internal void Write(Utf8JsonWriter w)
     {
-        w.WriteStartObject();
-        w.WriteString("name", Name);
-        w.WriteString("type", Type);
-        if (Default != null) GraphFile.WriteNode(w, "default", Default);
-        GraphFile.WriteOthers(w, Others);
-        w.WriteEndObject();
+        using var o = new FileWriter(w, Others);
+        o.Text("name", Name, isAlways: true);
+        o.Text("type", Type, isAlways: true);
+        o.Json("default", Default);
     }
 }
 
@@ -199,12 +169,10 @@ public sealed class Message
 
     internal void Write(Utf8JsonWriter w)
     {
-        w.WriteStartObject();
-        w.WriteString("name", Name);
-        GraphFile.WriteList(w, "params", Params, (param, to) => param.Write(to));
-        if (Doc.Length > 0) w.WriteString("doc", Doc);
-        GraphFile.WriteOthers(w, Others);
-        w.WriteEndObject();
+        using var o = new FileWriter(w, Others);
+        o.Text("name", Name, isAlways: true);
+        o.List("params", Params, (param, to) => param.Write(to));
+        o.Text("doc", Doc);
     }
 }
 
@@ -251,6 +219,24 @@ public sealed class Function
         }
     }
 
+    /// <summary>Gives one of the function's nodes a new number. Its wires go with it. They are its own if it is the first with the
+    /// number it had, and stay with that one if not.</summary>
+    public void GiveNewNumber(Node n)
+    {
+        var (before, now) = (n.Id, NewId());
+        if (Node(before) == n)
+        {
+            End Moved(End end) => end.Node == before ? end with { Node = now } : end;
+            for (int i = 0; i < Links.Count; i++)
+            {
+                var (link, moved) = (Links[i], new Link(Moved(Links[i].From), Moved(Links[i].To)));
+                Links[i] = moved;
+                if (linkOthers?.Remove(link, out var others) == true) linkOthers[moved] = others;
+            }
+        }
+        n.Id = now;
+    }
+
     /// <summary>A node of kind, given a new id.</summary>
     public Node Add(string kind, float x = 0, float y = 0)
     {
@@ -289,8 +275,6 @@ public sealed class Function
             Locals = [.. r.Items("locals", "local").Select(Variable.Read)],
             Nodes = [.. r.Items("nodes", FileReader.OfNode).Select(Compiler.Node.Read)],
             Comments = [.. r.Items("comments", "comment").Select(Comment.Read)],
-            // The number the next node was to get: files had it, and nobody needs it.
-            Others = r.Others("name", "kind", "event", "result", "doc", "connectable", "params", "locals", "nodes", "links", "comments", "next_id"),
         };
         if (kind is not ("hook" or "handler" or "function" or ""))
         {
@@ -298,6 +282,8 @@ public sealed class Function
             r.Wrong($"a function of a kind this version does not know: {kind}");
         }
         foreach (var l in r.Items("links", "link")) f.ReadLink(l);
+        // The number the next node was to get: files had it, and nobody needs it.
+        f.Others = r.Others("name", "kind", "event", "result", "doc", "connectable", "params", "locals", "nodes", "links", "comments", "next_id");
         return f;
     }
 
@@ -315,31 +301,27 @@ public sealed class Function
 
     internal void Write(Utf8JsonWriter w)
     {
-        w.WriteStartObject();
-        w.WriteString("name", Name);
-        w.WriteString("kind", Kind switch { FunctionKind.Hook => "hook", FunctionKind.Handler => "handler", _ => unknownKind.Length > 0 ? unknownKind : "function" });
-        if (Connectable) w.WriteBoolean("connectable", true);
-        if (Event.Length > 0) w.WriteString("event", Event);
-        GraphFile.WriteList(w, "params", Params, (param, to) => param.Write(to));
-        if (Result.Length > 0) w.WriteString("result", Result);
-        if (Doc.Length > 0) w.WriteString("doc", Doc);
-        GraphFile.WriteList(w, "locals", Locals, (local, to) => local.Write(to));
-        w.WriteStartArray("nodes");
-        foreach (var n in Nodes) n.Write(w);
-        w.WriteEndArray();
-        w.WriteStartArray("links");
-        foreach (var l in Links)
-        {
-            w.WriteStartObject();
-            l.From.Write(w, "from");
-            l.To.Write(w, "to");
-            GraphFile.WriteOthers(w, linkOthers?.GetValueOrDefault(l));
-            w.WriteEndObject();
-        }
-        w.WriteEndArray();
-        GraphFile.WriteList(w, "comments", Comments, (comment, to) => comment.Write(to));
-        GraphFile.WriteOthers(w, Others);
-        w.WriteEndObject();
+        using var o = new FileWriter(w, Others);
+        o.Text("name", Name, isAlways: true);
+        // One of another kind than text was read as a function of the graph's own.
+        string kind = Kind switch { FunctionKind.Hook => "hook", FunctionKind.Handler => "handler", _ => unknownKind };
+        o.Text("kind", kind.Length > 0 || Others?.ContainsKey("kind") == true ? kind : "function");
+        o.Truth("connectable", Connectable);
+        o.Text("event", Event);
+        o.List("params", Params, (param, to) => param.Write(to));
+        o.Text("result", Result);
+        o.Text("doc", Doc);
+        o.List("locals", Locals, (local, to) => local.Write(to));
+        o.List("nodes", Nodes, (node, to) => node.Write(to), isAlways: true);
+        o.List("links", Links, WriteLink, isAlways: true);
+        o.List("comments", Comments, (comment, to) => comment.Write(to));
+    }
+
+    void WriteLink(Link link, Utf8JsonWriter w)
+    {
+        using var o = new FileWriter(w, linkOthers?.GetValueOrDefault(link));
+        link.From.Write(w, "from");
+        link.To.Write(w, "to");
     }
 }
 
@@ -373,31 +355,21 @@ public sealed class Node
         var n = new Node
         {
             Id = r.Node, Kind = r.Text("kind"), At = r.Pair("at"), Member = r.Text("member"), Type = r.Text("type"),
-            Others = r.Others("id", "kind", "at", "member", "type", "values"),
         };
         foreach (var (pin, value) in r.Members("values")) n.Values[pin] = value;
+        n.Others = r.Others("id", "kind", "at", "member", "type", "values");
         return n;
     }
 
     internal void Write(Utf8JsonWriter w)
     {
-        w.WriteStartObject();
-        w.WriteNumber("id", Id);
-        w.WriteString("kind", Kind);
-        w.WriteStartArray("at");
-        w.WriteNumberValue(At.X);
-        w.WriteNumberValue(At.Y);
-        w.WriteEndArray();
-        if (Member.Length > 0) w.WriteString("member", Member);
-        if (Type.Length > 0) w.WriteString("type", Type);
-        if (Values.Count > 0)
-        {
-            w.WriteStartObject("values");
-            foreach (var (pin, value) in Values) GraphFile.WriteNode(w, pin, value);
-            w.WriteEndObject();
-        }
-        GraphFile.WriteOthers(w, Others);
-        w.WriteEndObject();
+        using var o = new FileWriter(w, Others);
+        o.Number("id", Id);
+        o.Text("kind", Kind, isAlways: true);
+        o.Pair("at", At);
+        o.Text("member", Member);
+        o.Text("type", Type);
+        o.Members("values", Values);
     }
 }
 
@@ -442,18 +414,10 @@ public sealed class Comment
 
     internal void Write(Utf8JsonWriter w)
     {
-        w.WriteStartObject();
-        w.WriteStartArray("at");
-        w.WriteNumberValue(At.X);
-        w.WriteNumberValue(At.Y);
-        w.WriteEndArray();
-        w.WriteStartArray("size");
-        w.WriteNumberValue(Size.X);
-        w.WriteNumberValue(Size.Y);
-        w.WriteEndArray();
-        w.WriteString("text", Text);
-        if (Color.Length > 0) w.WriteString("color", Color);
-        GraphFile.WriteOthers(w, Others);
-        w.WriteEndObject();
+        using var o = new FileWriter(w, Others);
+        o.Pair("at", At);
+        o.Pair("size", Size);
+        o.Text("text", Text, isAlways: true);
+        o.Text("color", Color);
     }
 }
