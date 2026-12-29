@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // What a node of a graph is, by the row of its kind and what it names: its
-// sockets, their types, its title and where the palette lists it. The compiler
-// and the editor both ask this, so a pin the editor draws is one the compiler
-// reads.
+// sockets and their types. The compiler and the editor both ask this, so a pin
+// the editor draws is one the compiler reads. What the editor shows besides is
+// in CatalogLooks.cs, and what it offers to put on the sheet in CatalogOffers.cs.
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -18,21 +18,11 @@ public readonly record struct Pin(string Name, bool Output, bool Exec, string Ty
     public static Pin Out(string name, string type) => new(name, true, false, type);
 }
 
-/// <summary>What the palette offers: a node of kind naming member, of type.</summary>
-public readonly record struct Entry(string Category, string Title, string Kind, string Member = "", string Type = "", string Doc = "")
-{
-    public string Icon { get; init; } = "";
-    /// <summary>What else it is searched by.</summary>
-    public string Words { get; init; } = "";
-    /// <summary>One of those a graph begins with.</summary>
-    public bool Common { get; init; }
-}
-
 /// <summary>A piece of a text's pattern: text as it is, or the value of the input with this name, with so many digits behind
 /// the point.</summary>
 readonly record struct PatternPiece(string Text, string Name = "", int? Digits = null);
 
-public sealed class Catalog(ApiDescription api, GraphFile file, NodeSet? nodes = null)
+public sealed partial class Catalog(ApiDescription api, GraphFile file, NodeSet? nodes = null)
 {
     /// <summary>The most ways a node has whose number of them is set on it.</summary>
     const int MostWays = 16;
@@ -191,97 +181,6 @@ public sealed class Catalog(ApiDescription api, GraphFile file, NodeSet? nodes =
         if (text.Length > 0) pieces.Add(new(text.ToString()));
         return pieces;
     }
-
-    // ------------------------------------------------------------------ the palette
-
-    /// <summary>What a node is titled on the canvas.</summary>
-    public string Title(Node n) => Nodes.Find(n.Kind) is not { } row ? n.Kind : row.Symbol.Length > 0 ? row.Symbol : TitleOf(row, n.Member, n.Type);
-
-    string TitleOf(NodeKind row, string member, string type)
-    {
-        string named = row.For switch
-        {
-            OfferedFor.Functions => Api.Function(member) is { } fn ? fn.Node.Title.Length > 0 ? fn.Node.Title : InWords(fn.Name) : InWords(member),
-            OfferedFor.Events => Api.Event(member)?.Node.Title is { Length: > 0 } title ? title : member,
-            OfferedFor.Components => Api.Component(member)?.Node.Title is { Length: > 0 } title ? title : member,
-            _ => member,
-        };
-        return row.Title.Replace("{member}", named).Replace("{type}", type);
-    }
-
-    /// <summary>A name as words: "PlayOneShot", "play_one_shot" and "Sound.PlayOneShot" are "Play one shot"; "SetFPS" is "Set
-    /// FPS".</summary>
-    public static string InWords(string name)
-    {
-        name = name[(name.LastIndexOf('.') + 1)..];
-        var words = new StringBuilder();
-        for (int i = 0; i < name.Length; i++)
-        {
-            char c = name[i];
-            bool isLarge = char.IsUpper(c), isNextSmall = i + 1 < name.Length && char.IsLower(name[i + 1]);
-            bool begins = i > 0 && (isLarge && (char.IsLower(name[i - 1]) || isNextSmall) || char.IsDigit(c) && !char.IsDigit(name[i - 1]));
-            if (c == '_' || begins && words.Length > 0 && words[^1] != ' ')
-            {
-                if (words.Length > 0 && words[^1] != ' ') words.Append(' ');
-                if (c == '_') continue;
-            }
-            // A word of capitals is left as it is.
-            words.Append(words.Length == 0 ? char.ToUpperInvariant(c) : isLarge && isNextSmall ? char.ToLowerInvariant(c) : c);
-        }
-        return words.ToString();
-    }
-
-    /// <summary>Everything the palette offers in a function.</summary>
-    public IEnumerable<Entry> Entries(Function f)
-    {
-        var kinds = Nodes.Kinds;
-        for (int i = 0; i < kinds.Count;)
-        {
-            // Rows offered for the same things, one after another, are offered together for each of them.
-            var together = new List<NodeKind> { kinds[i++] };
-            while (i < kinds.Count && together[0].For != OfferedFor.Itself && Family(kinds[i].For) == Family(together[0].For)) together.Add(kinds[i++]);
-            foreach (var e in Offered(f, together)) yield return e;
-        }
-    }
-
-    static OfferedFor Family(OfferedFor what) => what is OfferedFor.Fields or OfferedFor.FieldsToSet ? OfferedFor.Components : what;
-
-    IEnumerable<Entry> Offered(Function f, List<NodeKind> rows) => Family(rows[0].For) switch
-    {
-        OfferedFor.Nothing => [],
-        OfferedFor.Itself => [EntryOf(rows[0])],
-        OfferedFor.Variables => File.Variables.SelectMany(v => rows.Select(row => EntryOf(row, v.Name, doc: v.Doc))),
-        OfferedFor.Locals => f.Locals.SelectMany(v => rows.Select(row => EntryOf(row, v.Name, doc: v.Doc))),
-        OfferedFor.Values => ValueTypes().SelectMany(t => rows.Select(row => EntryOf(row, type: t))),
-        OfferedFor.Conversions => new[] { Api.Bool, Api.Int, Api.Float, Api.Text }.Where(t => t.Length > 0).SelectMany(t => rows.Select(row => EntryOf(row, type: t))),
-        OfferedFor.Records => Api.Types.Values.Where(t => t.Kind == TypeKind.Record && t.Fields.Count > 0).SelectMany(t => rows.Select(row => EntryOf(row, type: t.Name))),
-        OfferedFor.Functions => Api.AllFunctions().SelectMany(fn => rows.Select(row => Marked(EntryOf(row, fn.Name, doc: fn.Doc, group: fn.Class), fn.Node))),
-        OfferedFor.GraphFunctions => File.Functions.Where(g => g.Kind == FunctionKind.Function).SelectMany(g => rows.Select(row => EntryOf(row, g.Name, doc: g.Doc))),
-        OfferedFor.Events => Api.Events.Values.SelectMany(e => rows.Select(row => Marked(EntryOf(row, e.Name, doc: e.Doc), e.Node))),
-        _ => Api.Components.Values.SelectMany(c => OfComponent(c, rows)),
-    };
-
-    /// <summary>What a literal may be of.</summary>
-    IEnumerable<string> ValueTypes() =>
-        new[] { Api.Bool, Api.Int, Api.Float, Api.Text }.Where(t => t.Length > 0).Concat(Api.Types.Values.Where(t => t.Kind == TypeKind.Enum && t.IsWhole).Select(t => t.Name));
-
-    IEnumerable<Entry> OfComponent(ComponentInfo c, List<NodeKind> rows)
-    {
-        foreach (var field in Api.FieldsOf(c))
-            foreach (var row in rows)
-                if (row.For == OfferedFor.Fields || row.For == OfferedFor.FieldsToSet && field.CanSet) yield return Marked(EntryOf(row, c.Name + "." + field.Path, group: c.Name), c.Node);
-        foreach (var row in rows)
-            if (row.For == OfferedFor.Components) yield return Marked(EntryOf(row, c.Name, doc: c.Doc, group: c.Name), c.Node);
-    }
-
-    Entry EntryOf(NodeKind row, string member = "", string type = "", string doc = "", string group = "") =>
-        new(group.Length > 0 ? group : row.Group, TitleOf(row, member, type), row.Kind, member, type, doc.Length > 0 ? doc : row.Doc) { Icon = row.Icon, Words = row.Words, Common = row.Common };
-
-    static Entry Marked(Entry e, NodeMark mark) => e with
-    {
-        Category = mark.Group.Length > 0 ? mark.Group : e.Category, Icon = mark.Icon.Length > 0 ? mark.Icon : e.Icon,
-        Words = mark.Words.Length > 0 ? $"{e.Words} {mark.Words}".Trim() : e.Words, Common = mark.Common || e.Common,
-    };
 
     // ------------------------------------------------------------------ what a node names
 
