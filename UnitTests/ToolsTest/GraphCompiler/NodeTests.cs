@@ -683,7 +683,7 @@ sealed unsafe partial class SoundTests
         Check(entries.Single(e => e.Member == "PlayOneShot") is { Title: "Play a sound", Category: "Sound", Icon: "volumeUp", Words: "audio noise", Common: true, Id: "PlayOneShot", Family: "call" }, "a function marked");
         Check(entries.Single(e => e.Member == "Door.SwingOpen") is { Title: "Swing open", Category: "Door", Common: false, Doc: "Opens it." }, "a method without a mark");
         Check(entries.Single(e => e.Member == "set_FPS_limit").Title == "Set FPS limit", entries.Single(e => e.Member == "set_FPS_limit").Title);
-        Check(entries.Where(e => e.Member == "Light").All(e => e is { Category: "Lights", Icon: "lightbulb" }) && entries.Any(e => e.Title == "Tell all graphs a hit"), "a component and an event");
+        Check(entries.Where(e => e.Member == "Light").All(e => e is { Category: "Lights", Icon: "lightbulb" }) && entries.Any(e => e.Title == "Broadcast a hit"), "a component and an event");
         Check(entries.Any(e => e.Kind == "engine.half") && NodeSet.BuiltIn.Find("engine.half") == null, "a kind of the engine's");
 
         Next(f, ref last, "call", "Beep").Set("volume", 1);

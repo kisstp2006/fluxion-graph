@@ -62,7 +62,7 @@ sealed unsafe partial class SoundTests
         var say = Next(f, ref last, "message.say", "Door opened");
         var catalog = new Catalog(world.Api, g);
         var look = catalog.Look(f, say);
-        Check(look is { Title: "Say Door opened", Id: "message.say", Doc: "It is open.", Origin: NodeOrigin.Graph, Family: "call", Group: "Messages", Runs: true }, look.ToString());
+        Check(look is { Title: "Emit Door opened", Id: "message.say", Doc: "It is open.", Origin: NodeOrigin.Graph, Family: "call", Group: "Messages", Runs: true }, look.ToString());
         Check(Shown(look.Inputs) == "in:Go, How far:How far, By:By, Way:Way" && Shown(look.Outputs) == "then:Done" && look.Inputs[1].Default!.GetValue<int>() == 90, Shown(look.Inputs));
         Check(catalog.Entries(f).Where(e => e.Kind == "message.say").Select(e => e.Member).SequenceEqual(["Shut", "Door opened"]), "each of them offered");
 

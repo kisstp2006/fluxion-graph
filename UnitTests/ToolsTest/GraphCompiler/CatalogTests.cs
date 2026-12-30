@@ -8,7 +8,7 @@ using Fluxion.Graph.Compiler;
 
 sealed unsafe partial class SoundTests
 {
-    /// <summary>A look's sockets in short: "in:Go, condition:Is true".</summary>
+    /// <summary>A look's sockets in short: "in:Go, condition:Condition".</summary>
     static string Shown(IEnumerable<SocketLook> sockets) => string.Join(", ", sockets.Select(s => $"{s.Name}:{s.Title}"));
 
     void LooksTest()
@@ -20,7 +20,7 @@ sealed unsafe partial class SoundTests
 
         var look = catalog.Look(f, Node(f, "flow.branch"));
         Check(look is { Title: "If", Id: "flow.branch", Family: "flow", Group: "Flow", Icon: "split", IsKnown: true, Runs: true, Common: true, Origin: NodeOrigin.Library, Doc.Length: > 0 }, look.ToString());
-        Check(Shown(look.Inputs) == "in:Go, condition:Is true" && Shown(look.Outputs) == "true:Yes, false:No", Shown(look.Inputs) + "; " + Shown(look.Outputs));
+        Check(Shown(look.Inputs) == "in:Go, condition:Condition" && Shown(look.Outputs) == "true:True, false:False", Shown(look.Inputs) + "; " + Shown(look.Outputs));
         Check(look.Inputs[0].IsRun && look.Inputs[1] is { IsRun: false, Type: "bool", CanBeSet: true } on && on.Default!.GetValue<bool>() == false, "a yes or no to set");
 
         look = catalog.Look(f, Node(f, "var.get", "Opening time"));
@@ -29,19 +29,19 @@ sealed unsafe partial class SoundTests
         Check(look is { Title: "Swing to", Doc: "Turns the door.", Origin: NodeOrigin.Graph, Family: "call" } && Shown(look.Inputs) == "in:Go, How far:How far" && Shown(look.Outputs) == "then:Done" &&
               look.Inputs[1].Default!.GetValue<int>() == 90, Shown(look.Inputs));
         look = catalog.Look(f, Node(f, "math.lerp"));
-        Check(look.Inputs[2] is { Title: "Part", Type: "float" } part && part.Default!.GetValue<double>() == 0.5 && look.Symbol == "", "a default of the row's");
+        Check(look.Inputs[2] is { Title: "Ratio", Type: "float" } part && part.Default!.GetValue<double>() == 0.5 && look.Symbol == "", "a default of the row's");
 
         // By what is wired to it.
         var choose = Node(f, "flow.choose");
         f.Link(Node(f, "literal", type: "Byte1"), "value", choose, "value");
         look = catalog.Look(f, choose);
-        Check(Shown(look.Outputs) == "None:None, One:One, Many:Many, else:Any other" && look.Inputs[1].Choices.SequenceEqual(["None", "One", "Many"]) && look.Settings[0].Type == "cases", Shown(look.Outputs));
+        Check(Shown(look.Outputs) == "None:None, One:One, Many:Many, else:Default" && look.Inputs[1].Choices.SequenceEqual(["None", "One", "Many"]) && look.Settings[0].Type == "cases", Shown(look.Outputs));
         look = catalog.Look(f, Node(f, "text.join").Set("pattern", "{name}: {score:1}"));
         Check(Shown(look.Inputs) == "name:name, score:score" && look.Inputs.All(s => s.CanBeSet), Shown(look.Inputs));
 
         look = catalog.Look(f, Node(f, "component.set", "Lamp.At"));
         Check(look is { Title: "Set at", Group: "Lamp", Family: "call", Origin: NodeOrigin.Engine } && look.Inputs[1] is { Name: "of", IsSelf: true, CanBeSet: false } &&
-              look.Inputs[2] is { Title: "To", Type: "Point", CanBeSet: true } && Shown(look.Outputs) == "then:Done, value:At", look + Shown(look.Outputs));
+              look.Inputs[2] is { Title: "Value", Type: "Point", CanBeSet: true } && Shown(look.Outputs) == "then:Done, value:At", look + Shown(look.Outputs));
         look = catalog.Look(f, Node(f, "script.get", "Night.power"));
         Check(look is { Title: "Night.power", Group: Catalog.YourScripts, Origin: NodeOrigin.Script, Doc: "How loud." } && Shown(look.Outputs) == "value:Power", look.ToString());
         look = catalog.Look(f, Node(f, "call", "Night.play_thunder"));
